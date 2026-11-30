@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 
 import { LEAVE_STATUS_CONFIG } from '../../constants/leave.js'
@@ -58,8 +58,6 @@ onHistoryPageChange,
   const [reviewCommentError, setReviewCommentError] = useState('')
   const [reviewAction, setReviewAction] = useState(null)
   const [showPartialCalendar, setShowPartialCalendar] = useState(false)
-
-  if (!request) return null
 
   const config =
     LEAVE_STATUS_CONFIG[request.status] || {}
@@ -208,7 +206,7 @@ onHistoryPageChange,
    * =========================
    */
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     if (actionLoading) return
 
     setShowPartialCalendar(false)
@@ -217,11 +215,31 @@ onHistoryPageChange,
     setReviewAction(null)
 
     onClose()
-  }
+  }, [actionLoading, onClose])
+
+  useEffect(() => {
+    if (!request) return undefined
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !actionLoading) handleClose()
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [actionLoading, handleClose, request])
+
+  if (!request) return null
 
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      role="dialog"
+      aria-modal="true"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) handleClose()
+      }}
+    >
 
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-[24px] bg-white shadow-2xl">
 

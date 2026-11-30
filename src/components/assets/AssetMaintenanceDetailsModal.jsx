@@ -47,7 +47,7 @@ function AssetMaintenanceDetailsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div className="w-full max-w-2xl rounded-[24px] bg-white p-8 shadow-lg">
         <div className="mb-6 flex items-start justify-between border-b border-[#e5e7eb] pb-4">
           <h2 className="text-[24px] font-black text-[#111827]">

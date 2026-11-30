@@ -94,8 +94,8 @@ function AssetMaintenanceModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-[24px] bg-white p-8 shadow-lg">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={(event) => event.target === event.currentTarget && !submitting && onClose()}>
+      <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-[24px] bg-white p-8 shadow-lg" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         <h2 className="mb-6 border-b border-[#e5e7eb] pb-4 text-[24px] font-black text-[#111827]">
           Put Asset Under Maintenance
         </h2>

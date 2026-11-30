@@ -4,15 +4,30 @@ export function getPayslipFilename(payroll) {
   return `Payslip_${employeeId}_${salaryMonth}.pdf`.replace(/[^a-zA-Z0-9_.-]+/g, '_')
 }
 
-export async function downloadPayslipPreview(element, payroll) {
+const payslipPdfOptions = (payroll) => ({
+  margin: [8, 8, 8, 8],
+  filename: getPayslipFilename(payroll),
+  image: { type: 'jpeg', quality: 0.98 },
+  html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
+  jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+  pagebreak: { mode: ['css', 'legacy'] },
+})
+
+export async function generatePayslipPdfBlob(element, payroll) {
   const { default: html2pdf } = await import('html2pdf.js')
 
-  return html2pdf().set({
-    margin: [8, 8, 8, 8],
-    filename: getPayslipFilename(payroll),
-    image: { type: 'jpeg', quality: 0.98 },
-    html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
-    jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-    pagebreak: { mode: ['css', 'legacy'] },
-  }).from(element).save()
+  return html2pdf()
+    .set(payslipPdfOptions(payroll))
+    .from(element)
+    .outputPdf('blob')
+}
+
+export async function downloadPayslipPreview(element, payroll) {
+  const blob = await generatePayslipPdfBlob(element, payroll)
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = getPayslipFilename(payroll)
+  anchor.click()
+  URL.revokeObjectURL(url)
 }

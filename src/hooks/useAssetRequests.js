@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { fetchAllAssetRequests } from '../services/assetService'
 
 
@@ -16,6 +16,7 @@ function useAssetRequests() {
   const [requestFilters, setRequestFilters] = useState({})
 
   const [requestsLoading, setRequestsLoading] = useState(false)
+  const requestSequence = useRef(0)
 
   const updateAssetRequestsState = useCallback(
     (response, page = 1) => {
@@ -52,6 +53,7 @@ function useAssetRequests() {
 
 const loadAssetRequests = useCallback(
   async (page = 1, filters) => {
+    const requestId = ++requestSequence.current
     const activeFilters = filters ?? requestFilters
 
     setRequestsLoading(true)
@@ -63,9 +65,9 @@ const loadAssetRequests = useCallback(
         page,
       })
 
-      updateAssetRequestsState(response, page)
+      if (requestId === requestSequence.current) updateAssetRequestsState(response, page)
     } finally {
-      setRequestsLoading(false)
+      if (requestId === requestSequence.current) setRequestsLoading(false)
     }
   },
   [requestFilters, updateAssetRequestsState],
@@ -76,6 +78,7 @@ const refreshAssetRequests = useCallback(
     page = assetRequestsPagination.page,
     filters,
   ) => {
+    const requestId = ++requestSequence.current
     const activeFilters = filters ?? requestFilters
 
     setRequestsLoading(true)
@@ -86,9 +89,9 @@ const refreshAssetRequests = useCallback(
         page,
       })
 
-      updateAssetRequestsState(response, page)
+      if (requestId === requestSequence.current) updateAssetRequestsState(response, page)
     } finally {
-      setRequestsLoading(false)
+      if (requestId === requestSequence.current) setRequestsLoading(false)
     }
   },
   [
@@ -100,6 +103,7 @@ const refreshAssetRequests = useCallback(
 
 const loadCEOHRAssetRequests = useCallback(
   async (page = 1, filters) => {
+    const requestId = ++requestSequence.current
     const activeFilters = filters ?? requestFilters
 
     setRequestsLoading(true)
@@ -111,9 +115,9 @@ const loadCEOHRAssetRequests = useCallback(
         page,
       })
 
-      updateAssetRequestsState(response, page)
+      if (requestId === requestSequence.current) updateAssetRequestsState(response, page)
     } finally {
-      setRequestsLoading(false)
+      if (requestId === requestSequence.current) setRequestsLoading(false)
     }
   },
   [requestFilters, updateAssetRequestsState],

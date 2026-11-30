@@ -36,7 +36,7 @@ function InventoryRequestDetailsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[9999] flex h-full w-full items-center justify-center overflow-hidden bg-black/50 p-4">
+    <div className="fixed inset-0 z-[9999] flex h-full w-full items-center justify-center overflow-hidden bg-black/50 p-4" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-[24px] bg-white p-8 shadow-lg">
 
         {/* Header */}

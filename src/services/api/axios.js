@@ -5,6 +5,18 @@ const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL,
 })
 
+function getRetryAfterMs(response) {
+  const headers = response?.headers
+  const value = headers?.get?.('retry-after') ?? headers?.['retry-after']
+  if (!value) return null
+
+  const seconds = Number(value)
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000)
+
+  const timestamp = Date.parse(value)
+  return Number.isNaN(timestamp) ? null : Math.max(0, timestamp - Date.now())
+}
+
 api.interceptors.request.use((config) => {
   const token = getAccessToken()
 
@@ -39,6 +51,15 @@ api.interceptors.response.use(
 if (!originalRequest) {
   return Promise.reject(error)
 }
+
+    if (error.response?.status === 429) {
+      const retryAfterMs = getRetryAfterMs(error.response)
+      if (retryAfterMs !== null) error.retryAfterMs = retryAfterMs
+      error.userMessage = retryAfterMs === null
+        ? 'Too many requests. Please try again shortly.'
+        : `Too many requests. Please try again in ${Math.ceil(retryAfterMs / 1000)} seconds.`
+      return Promise.reject(error)
+    }
 
     if (error.response?.status !== 401 || originalRequest._retry) {
       return Promise.reject(error)

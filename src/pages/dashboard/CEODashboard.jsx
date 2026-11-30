@@ -177,6 +177,13 @@ function CEODashboard() {
             valueColor="#10b981"
             rows={[
               {
+                label: 'Total Employees',
+                value:
+                  companyAttendanceLoading || workforceAttendanceUnavailable
+                    ? '—'
+                    : String(totalEmployees),
+              },
+              {
                 label: 'Present',
                 value:
                   companyAttendanceLoading || workforceAttendanceUnavailable

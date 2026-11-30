@@ -2,6 +2,7 @@ import { X } from 'lucide-react'
 import Button from '../ui/Button.jsx'
 import { getApiErrorMessage } from '../../utils/apiErrorMessage.js'
 import { getPreviousCalendarMonth } from '../../utils/payrollDate.js'
+import useModalDismiss from '../../hooks/useModalDismiss.js'
 
 function GeneratePayrollModal({
   isOpen,
@@ -11,6 +12,7 @@ function GeneratePayrollModal({
   error = null,
 }) {
   const salaryMonth = getPreviousCalendarMonth()
+  useModalDismiss(isOpen, onClose, loading)
 
   const handleClose = () => {
     if (loading) {
@@ -38,11 +40,12 @@ function GeneratePayrollModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onMouseDown={(event) => event.target === event.currentTarget && !loading && onClose()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="generate-payroll-title"
     >
-      <div className="w-full max-w-lg rounded-[24px] bg-white shadow-xl">
+      <div className="w-full max-w-lg rounded-[24px] bg-white shadow-xl" onMouseDown={(event) => event.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-[#e5e7eb] px-6 py-5">
           <h2
             id="generate-payroll-title"

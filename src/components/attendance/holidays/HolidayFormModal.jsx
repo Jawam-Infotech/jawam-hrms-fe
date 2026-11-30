@@ -1,5 +1,6 @@
 import Button from '../../ui/Button.jsx'
 import DatePicker from '../../ui/DatePicker.jsx'
+import useModalDismiss from '../../../hooks/useModalDismiss.js'
 
 function HolidayFormModal({
   isOpen,
@@ -10,6 +11,7 @@ function HolidayFormModal({
   onSubmit,
   onClose,
 }) {
+  useModalDismiss(isOpen, onClose, saving)
   if (!isOpen) {
     return null
   }
@@ -17,9 +19,10 @@ function HolidayFormModal({
   const isEditMode = mode === 'edit'
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={(event) => event.target === event.currentTarget && !saving && onClose()}>
       <form
         className="w-full max-w-xl rounded-[24px] bg-white p-8 shadow-lg"
+        onMouseDown={(event) => event.stopPropagation()}
         onSubmit={(event) => {
           event.preventDefault()
           onSubmit()

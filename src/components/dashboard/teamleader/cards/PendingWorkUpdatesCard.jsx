@@ -5,7 +5,7 @@ function PendingWorkUpdatesCard() {
   const navigate = useNavigate()
 
   return (
-    <DashboardCard>
+    <DashboardCard className="h-full">
       <div className="flex items-center gap-4 mb-4">
         <div className="w-12 h-12 rounded-full bg-[#dbeafe] flex items-center justify-center text-[24px]">
           📝

@@ -9,7 +9,8 @@ import Button from '../../components/ui/Button.jsx'
 import ConfirmationModal from '../../components/shared/ConfirmationModal.jsx'
 import PayrollCorrectionModal from '../../components/payroll/PayrollCorrectionModal.jsx'
 import PayslipPreview from '../../components/payroll/PayslipPreview.jsx'
-import { downloadPayslipPreview } from '../../utils/payslipPdf.js'
+import { generatePayslipPdfBlob, getPayslipFilename } from '../../utils/payslipPdf.js'
+import PayslipPdfViewer from '../../components/payroll/PayslipPdfViewer.jsx'
 import PayrollDetailMetrics, { Detail } from '../../components/payroll/PayrollDetailMetrics.jsx'
 import PayrollDetailActionBar from '../../components/payroll/PayrollDetailActionBar.jsx'
 
@@ -47,6 +48,8 @@ function PayrollDetail() {
   const [payslipDownloadLoading, setPayslipDownloadLoading] = useState(false)
   const [payslipDownloadError, setPayslipDownloadError] = useState(null)
   const [payslipDownloadRequested, setPayslipDownloadRequested] = useState(false)
+  const [payslipPdfUrl, setPayslipPdfUrl] = useState(null)
+  const [payslipPdfFilename, setPayslipPdfFilename] = useState('payslip.pdf')
   const payslipPreviewRef = useRef(null)
   const {
     payroll,
@@ -312,8 +315,15 @@ function PayrollDetail() {
     let cancelled = false
     const exportPayslip = async () => {
       try {
-        await downloadPayslipPreview(payslipPreviewRef.current, payroll)
-        if (!cancelled) setPayslipDownloadRequested(false)
+        const blob = await generatePayslipPdfBlob(payslipPreviewRef.current, payroll)
+        const url = URL.createObjectURL(blob)
+        if (!cancelled) {
+          setPayslipPdfUrl(url)
+          setPayslipPdfFilename(getPayslipFilename(payroll))
+          setPayslipDownloadRequested(false)
+        } else {
+          URL.revokeObjectURL(url)
+        }
       } catch (error) {
         if (!cancelled) {
           setPayslipDownloadError(getApiErrorMessage(error, 'Unable to download payslip.'))
@@ -326,6 +336,15 @@ function PayrollDetail() {
     void exportPayslip()
     return () => { cancelled = true }
   }, [payslipDownloadRequested, payroll])
+
+  useEffect(() => {
+    if (!payslipPdfUrl) return undefined
+    return () => URL.revokeObjectURL(payslipPdfUrl)
+  }, [payslipPdfUrl])
+
+  const closePayslipViewer = () => {
+    setPayslipPdfUrl(null)
+  }
 
   return (
     <DashboardLayout>
@@ -439,7 +458,7 @@ function PayrollDetail() {
               onPay={handlePay}
             />
             {payslipDownloadError && <p className="mt-4 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-[14px] font-semibold text-[#b91c1c]">{payslipDownloadError}</p>}
-            {canDownloadPayslip && <div className="mt-6 flex justify-end border-t border-[#e5e7eb] pt-5"><Button type="button" onClick={handleDownloadPayslip} disabled={payslipDownloadLoading} className="rounded-full bg-[#2563eb] px-5 py-2.5 text-[14px] font-bold text-white hover:bg-[#1d4ed8] disabled:cursor-not-allowed disabled:opacity-50">{payslipDownloadLoading ? 'Downloading...' : 'Download Payslip'}</Button></div>}
+            {canDownloadPayslip && <div className="mt-6 flex justify-end border-t border-[#e5e7eb] pt-5"><Button type="button" onClick={handleDownloadPayslip} disabled={payslipDownloadLoading} className="rounded-full bg-[#2563eb] px-5 py-2.5 text-[14px] font-bold text-white hover:bg-[#1d4ed8] disabled:cursor-not-allowed disabled:opacity-50">{payslipDownloadLoading ? 'Loading PDF...' : 'View PDF'}</Button></div>}
           </div>
         )}
       </div>
@@ -462,6 +481,7 @@ function PayrollDetail() {
       <CeoCorrectionDetailsModal isOpen={isCeoRequestDetailsOpen} payroll={payroll} request={selectedCeoCorrectionRequest} onClose={() => setIsCeoRequestDetailsOpen(false)} />
       <PayrollRecordsModal category={detailsCategory} onClose={() => setDetailsCategory(null)} />
       {payslipDownloadRequested && <PayslipPreview payroll={payroll} previewRef={payslipPreviewRef} onClose={() => {}} />}
+      <PayslipPdfViewer pdfUrl={payslipPdfUrl} filename={payslipPdfFilename} onClose={closePayslipViewer} />
     </DashboardLayout>
   )
 }

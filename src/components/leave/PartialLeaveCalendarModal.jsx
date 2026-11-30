@@ -1,4 +1,4 @@
-import {useState, } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import useHolidayCatalog from '../../hooks/useHolidayCatalog.js'
 import { X } from 'lucide-react'
 
@@ -33,7 +33,6 @@ function PartialLeaveCalendarModal({
 
   const [error, setError] =
     useState('')
-
 
   /*
    * =========================
@@ -104,14 +103,25 @@ function PartialLeaveCalendarModal({
    * =========================
    */
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     if (loading) {
       return
     }
 
     setError('')
     onClose()
-  }
+  }, [loading, onClose])
+
+  useEffect(() => {
+    if (!request) return undefined
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !loading) handleClose()
+    }
+
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [handleClose, loading, request])
 
 
   /*
@@ -124,9 +134,15 @@ function PartialLeaveCalendarModal({
     return null
   }
 
-
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4">
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4"
+      role="dialog"
+      aria-modal="true"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) handleClose()
+      }}
+    >
 
       <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-[24px] bg-white shadow-2xl">
 
