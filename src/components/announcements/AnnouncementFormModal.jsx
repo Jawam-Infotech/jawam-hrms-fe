@@ -109,7 +109,7 @@ function AnnouncementFormModal({ isOpen, mode = 'create', announcement, saving =
   const generalError = error && !Object.values(backendErrors).some(Boolean) ? getApiErrorMessage(error, 'Unable to save announcement.') : ''
   const fieldError = (field) => errors[field] || (clearedBackendFields[field] ? '' : backendErrors[field])
 
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"><form role="dialog" aria-modal="true" aria-labelledby="announcement-form-title" onSubmit={submit} className="w-full max-w-xl rounded-[24px] bg-white p-8 shadow-xl">
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={(event) => event.target === event.currentTarget && !saving && onClose()}><form role="dialog" aria-modal="true" aria-labelledby="announcement-form-title" onMouseDown={(event) => event.stopPropagation()} onSubmit={submit} className="w-full max-w-xl rounded-[24px] bg-white p-8 shadow-xl">
     <h2 id="announcement-form-title" className="text-[24px] font-black text-[#091D3E]">{mode === 'edit' ? 'Edit General Announcement' : 'Create General Announcement'}</h2>
     {generalError && <p role="alert" className="mt-3 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm font-semibold text-[#b91c1c]">{generalError}</p>}
     <div className="mt-6 space-y-4">

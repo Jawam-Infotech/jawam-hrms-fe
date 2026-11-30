@@ -53,7 +53,7 @@ function ActiveProjectsCard() {
   }, [activeProjects])
 
   return (
-    <DashboardCard>
+    <DashboardCard className="h-full">
       <div
         role="button"
         tabIndex={0}

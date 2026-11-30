@@ -59,8 +59,8 @@ function InventoryRequestModal({
 }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-      <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         <div className="mb-6 flex items-center justify-between">
           <div>
             <h2 className="text-xl font-bold text-[#111827]">

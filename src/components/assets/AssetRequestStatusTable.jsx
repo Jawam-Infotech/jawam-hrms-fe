@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AssetFilters from './AssetFilters'
+import useDebouncedValue from '../../hooks/useDebouncedValue.js'
 
 function AssetRequestStatusTable({
   requests = [],
@@ -13,23 +14,28 @@ function AssetRequestStatusTable({
   onViewRequest,
 }) {
     const [search, setSearch] = useState('')
+const debouncedSearch = useDebouncedValue(search)
+const previousDebouncedSearch = useRef(debouncedSearch)
+const filtersRef = useRef(filters)
+const onFiltersChangeRef = useRef(onFiltersChange)
+useEffect(() => {
+  filtersRef.current = filters
+  onFiltersChangeRef.current = onFiltersChange
+}, [filters, onFiltersChange])
+
+useEffect(() => {
+  if (previousDebouncedSearch.current === debouncedSearch) return
+  previousDebouncedSearch.current = debouncedSearch
+  const nextFilters = { ...filtersRef.current }
+  if (debouncedSearch.trim()) nextFilters.search = debouncedSearch.trim()
+  else delete nextFilters.search
+  onFiltersChangeRef.current?.(nextFilters)
+}, [debouncedSearch])
 
 const handleSearchChange = (event) => {
   const value = event.target.value
 
   setSearch(value)
-
-  const nextFilters = {
-    ...filters,
-  }
-
-  if (value.trim()) {
-    nextFilters.search = value.trim()
-  } else {
-    delete nextFilters.search
-  }
-
-  onFiltersChange?.(nextFilters)
 }
   const currentPage = pagination?.current_page || 1
   const totalPages = pagination?.total_pages || 1
@@ -107,12 +113,6 @@ const handleSearchChange = (event) => {
         onClick={() => {
           setSearch('')
 
-          const nextFilters = {
-            ...filters,
-          }
-
-          delete nextFilters.search
-          onFiltersChange?.(nextFilters)
         }}
         className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6b7280] hover:text-[#111827]"
         aria-label="Clear search"

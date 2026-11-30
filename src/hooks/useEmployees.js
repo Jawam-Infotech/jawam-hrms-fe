@@ -1,5 +1,5 @@
 import { EMPLOYEE_PAGE_SIZE } from '../constants/pagination.js'
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import {
   getEmployees,
   getDepartments,
@@ -23,6 +23,8 @@ function useEmployees() {
   const [totalCount, setTotalCount] = useState(0)
   const [nextPage, setNextPage] = useState(null)
   const [previousPage, setPreviousPage] = useState(null)
+  const requestSequence = useRef(0)
+  const filterKeyRef = useRef('')
 
   /*
    * Debounce search input.
@@ -59,6 +61,7 @@ function useEmployees() {
   }, [])
 
   const loadEmployees = useCallback(async () => {
+    const requestId = ++requestSequence.current
     try {
       setLoading(true)
       setError(null)
@@ -85,6 +88,7 @@ function useEmployees() {
             : '-id',
       })
 
+      if (requestId !== requestSequence.current) return
       setEmployees(response.employees ?? [])
       setTotalCount(response.count ?? 0)
       setNextPage(response.next ?? null)
@@ -92,13 +96,15 @@ function useEmployees() {
     } catch (err) {
       console.error('Failed to fetch employees:', err)
 
-      setError(err)
-      setEmployees([])
-      setTotalCount(0)
-      setNextPage(null)
-      setPreviousPage(null)
+      if (requestId === requestSequence.current) {
+        setError(err)
+        setEmployees([])
+        setTotalCount(0)
+        setNextPage(null)
+        setPreviousPage(null)
+      }
     } finally {
-      setLoading(false)
+      if (requestId === requestSequence.current) setLoading(false)
     }
   }, [
     currentPage,
@@ -108,26 +114,19 @@ function useEmployees() {
     sortOrder,
   ])
 
-  /*
-   * Reset pagination when the actual backend
-   * search/filter/sort value changes.
-   */
-useEffect(() => {
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  setCurrentPage(1)
-}, [
-  debouncedSearchQuery,
-  roleFilter,
-  departmentFilter,
-  sortOrder,
-])
-  /*
-   * Fetch employees whenever page/search/filter/sort changes.
-   */
+  const filterKey = `${debouncedSearchQuery}|${roleFilter}|${departmentFilter}|${sortOrder}`
+
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (filterKeyRef.current !== filterKey) {
+      filterKeyRef.current = filterKey
+      if (currentPage !== 1) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setCurrentPage(1)
+        return
+      }
+    }
     loadEmployees()
-  }, [loadEmployees])
+  }, [currentPage, filterKey, loadEmployees])
 
   /*
    * Departments only need to be loaded separately.

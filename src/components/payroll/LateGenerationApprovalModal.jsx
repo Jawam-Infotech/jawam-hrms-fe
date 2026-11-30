@@ -3,11 +3,13 @@ import { X } from 'lucide-react'
 import Button from '../ui/Button.jsx'
 import { getApiErrorMessage } from '../../utils/apiErrorMessage.js'
 import { getPreviousCalendarMonth } from '../../utils/payrollDate.js'
+import useModalDismiss from '../../hooks/useModalDismiss.js'
 
 function LateGenerationApprovalModal({ isOpen, loading = false, error = null, onClose, onApprove }) {
   const salaryMonth = getPreviousCalendarMonth()
   const [reason, setReason] = useState('')
   const [success, setSuccess] = useState('')
+  useModalDismiss(isOpen, onClose, loading)
 
   if (!isOpen) return null
 
@@ -21,8 +23,8 @@ function LateGenerationApprovalModal({ isOpen, loading = false, error = null, on
     setTimeout(onClose, 900)
   }
 
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="late-generation-title">
-    <form onSubmit={handleSubmit} className="w-full max-w-lg rounded-[24px] bg-white shadow-xl">
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={(event) => event.target === event.currentTarget && !loading && onClose()} role="dialog" aria-modal="true" aria-labelledby="late-generation-title">
+    <form onMouseDown={(event) => event.stopPropagation()} onSubmit={handleSubmit} className="w-full max-w-lg rounded-[24px] bg-white shadow-xl">
       <div className="flex items-center justify-between border-b border-[#e5e7eb] px-6 py-5"><h2 id="late-generation-title" className="text-[22px] font-black text-[#111827]">Late Generation Approval</h2><button type="button" onClick={onClose} disabled={loading} aria-label="Close late generation approval" className="rounded-full p-1 text-[#6b7280] hover:bg-[#f3f4f6] disabled:opacity-50"><X size={24} /></button></div>
       <div className="space-y-5 p-6">
         <div><label className="mb-2 block text-[13px] font-bold uppercase tracking-wider text-[#6b7280]">Salary Month</label><div className="flex h-11 items-center rounded-xl border border-[#e5e7eb] bg-[#f9fafb] px-4 text-[15px] font-semibold text-[#111827]">{formattedMonth}</div></div>

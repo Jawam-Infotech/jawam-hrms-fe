@@ -1,3 +1,5 @@
+import { useEffect } from 'react'
+
 function ConfirmationModal({
   isOpen,
   title,
@@ -8,12 +10,22 @@ function ConfirmationModal({
   onCancel,
   loading = false,
   loadingText = 'Checking Out...',
+  confirmClassName = 'bg-[#ef4444] text-white hover:bg-[#dc2626]',
 }) {
+  useEffect(() => {
+    if (!isOpen) return undefined
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !loading) onCancel()
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [isOpen, loading, onCancel])
+
   if (!isOpen) return null
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onMouseDown={(event) => event.target === event.currentTarget && !loading && onCancel()}>
+      <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         <h2 className="text-2xl font-black text-[#111827]">
           {title}
         </h2>
@@ -34,7 +46,7 @@ function ConfirmationModal({
           <button
           onClick={onConfirm}
           disabled={loading}
-          className="rounded-full bg-[#ef4444] px-6 py-2 font-bold text-white hover:bg-[#dc2626]"
+          className={`rounded-full px-6 py-2 font-bold ${confirmClassName}`}
         >
           {loading ? loadingText : confirmText}
         </button>

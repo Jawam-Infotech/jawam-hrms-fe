@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import CEODashboard from './CEODashboard.jsx'
 import HRDashboard from './HRDashboard.jsx'
@@ -10,10 +10,20 @@ import EmployeeDashboard from './EmployeeDashboard.jsx'
 vi.mock('../../layouts/DashboardLayout', () => ({ default: ({ children }) => <main>{children}</main> }))
 vi.mock('../../components/dashboard/common/DashboardAnnouncements.jsx', () => ({ default: () => <div data-testid="dashboard-announcements">Announcements</div> }))
 vi.mock('../../components/dashboard/common/DashboardCelebrationCoordinator.jsx', () => ({ default: () => null }))
-vi.mock('../../components/dashboard/common/DashboardModeToggle.jsx', () => ({ default: () => null }))
+vi.mock('../../components/dashboard/common/DashboardModeToggle.jsx', () => ({
+  default: ({ options, onModeChange }) => (
+    <div>
+      {options.map((option) => (
+        <button key={option.value} type="button" onClick={() => onModeChange(option.value)}>
+          {option.label}
+        </button>
+      ))}
+    </div>
+  ),
+}))
 vi.mock('../../components/dashboard/employee/EmployeeDashboardContent.jsx', () => ({ default: () => <div data-testid="employee-content"><div data-testid="dashboard-announcements">Announcements</div></div> }))
-vi.mock('../../components/dashboard/hr/HRDashboardContent.jsx', () => ({ default: () => <div data-testid="hr-content"><div data-testid="dashboard-announcements">Announcements</div></div> }))
-vi.mock('../../components/dashboard/teamleader/TeamLeaderDashboardContent.jsx', () => ({ default: () => <div data-testid="tl-content"><div data-testid="dashboard-announcements">Announcements</div></div> }))
+vi.mock('../../components/dashboard/hr/HRDashboardContent.jsx', () => ({ default: () => <div data-testid="hr-content">HR Management</div> }))
+vi.mock('../../components/dashboard/teamleader/TeamLeaderDashboardContent.jsx', () => ({ default: () => <div data-testid="tl-content">TL Management</div> }))
 vi.mock('../../context/UserContext.jsx', async () => {
   const React = await import('react')
   return { UserContext: React.createContext({ user: { name: 'Test User', id: 1, role: 'CEO' } }) }
@@ -37,11 +47,28 @@ describe('dashboard announcement integration', () => {
   afterEach(cleanup)
   it.each([
     ['CEO', CEODashboard],
-    ['HR', HRDashboard],
-    ['TL', TeamLeaderDashboard],
     ['EMPLOYEE', EmployeeDashboard],
   ])('%s dashboard renders the shared announcement feed', (_, Dashboard) => {
     render(<Dashboard />)
+    expect(screen.getByTestId('dashboard-announcements')).toBeTruthy()
+  })
+
+  it.each([
+    ['HR', HRDashboard, 'HR Management'],
+    ['TL', TeamLeaderDashboard, 'TL Management'],
+  ])('%s management dashboard does not render announcements', (_, Dashboard, content) => {
+    render(<Dashboard />)
+    expect(screen.getByText(content)).toBeTruthy()
+    expect(screen.queryByTestId('dashboard-announcements')).toBeNull()
+  })
+
+  it.each([
+    ['HR', HRDashboard, 'Employee Workspace'],
+    ['TL', TeamLeaderDashboard, 'Employee Workspace'],
+  ])('%s employee workspace retains announcements', (_, Dashboard, employeeOption) => {
+    render(<Dashboard />)
+    fireEvent.click(screen.getByRole('button', { name: employeeOption }))
+    expect(screen.getByTestId('employee-content')).toBeTruthy()
     expect(screen.getByTestId('dashboard-announcements')).toBeTruthy()
   })
 

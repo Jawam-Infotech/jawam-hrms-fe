@@ -64,7 +64,7 @@ function Announcements() {
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <Button type="button" onClick={openCreate} className="rounded-full bg-[#3b82f6] px-6 py-3 text-[14px] font-extrabold text-white hover:bg-[#2563eb]">Create Announcement</Button>
-            <Button type="button" onClick={() => navigate(-1)} className="rounded-full border px-6 py-3 text-[14px] font-extrabold">Back</Button>
+            <Button type="button" onClick={() => navigate(-1)} className="rounded-full border border-[#d1d5db] bg-white px-5 py-3 text-[14px] font-semibold text-[#111827] transition-all duration-200 hover:bg-[#f8fafc]">Back</Button>
           </div>
         </div>
 
