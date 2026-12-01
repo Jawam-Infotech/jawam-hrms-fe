@@ -7,6 +7,7 @@ function TaskApprovalModal({
   task,
   projectId = null,
   currentUser,
+  isPM = false,
   isSolo = false,
   onApprove,
   onReject,
@@ -30,16 +31,12 @@ function TaskApprovalModal({
     onClose()
   }
 
-  // Fetch real completion submission details from backend workflow summary (E20)
+  // Fetch real completion submission details from backend workflow summary (E20) and work updates (E19)
   useEffect(() => {
     if (!isOpen || !task) return
 
     const projId = targetProjectId
     if (!projId || !task.id) return
-
-    if (task.open_completion_submission && task.open_completion_submission.id) {
-      return
-    }
 
     let isMounted = true
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -47,35 +44,79 @@ function TaskApprovalModal({
 
     const fetchDetails = async () => {
       try {
-        // E20: Get Task Workflow Summary
-        try {
-          const res = await projectsApi.getTaskWorkflow(projId, task.id)
-          if (!isMounted) return
-          const wData = res.data
-          const foundSub = wData?.open_completion_submission || null
+        let foundSubmission = null
 
-          if (foundSub) {
-            setSubmissionData(foundSub)
-            return
+        // 1. E20: Get Task Workflow Summary
+        try {
+          if (typeof projectsApi.getTaskWorkflow === 'function') {
+            const res = await projectsApi.getTaskWorkflow(projId, task.id)
+            if (!isMounted) return
+            const wData = res?.data
+            const foundSub = wData?.open_completion_submission || wData?.completion_submission || null
+
+            if (foundSub) {
+              foundSubmission = foundSub
+            }
           }
         } catch (err) {
           console.warn('Failed to load workflow summary, trying work updates history fallback:', err)
         }
 
-        // Fallback to E19: Work Updates History
+        // 2. E19: Work Updates History fallback to fetch deliverable URLs, files, and assignee notes
         try {
-          const uRes = await projectsApi.getWorkUpdates(projId, task.id)
-          if (!isMounted) return
-          const rawUpdates = Array.isArray(uRes.data) ? uRes.data : (uRes.data?.results || [])
-          // Find update that has submission or 100% progress
-          const targetUpdate =
-            rawUpdates.find((u) => u.progress === 100 || u.completion_submission || u.submission_id) ||
-            rawUpdates[0]
-          if (targetUpdate) {
-            setSubmissionData(targetUpdate.completion_submission || targetUpdate)
+          if (typeof projectsApi.getWorkUpdates === 'function') {
+            const uRes = await projectsApi.getWorkUpdates(projId, task.id)
+            if (!isMounted) return
+            const rawUpdates = Array.isArray(uRes?.data) ? uRes.data : (uRes?.data?.results || [])
+            
+            // Find 100% update or update with completion submission / deliverable artifacts
+            const completionUpdate =
+              rawUpdates.find(
+                (u) =>
+                  u.progress === 100 ||
+                  u.completion_submission ||
+                  u.submission_id ||
+                  (u.deliverable_urls && u.deliverable_urls.length > 0) ||
+                  u.deliverable_url
+              ) || rawUpdates[0]
+
+            if (completionUpdate) {
+              const extracted = completionUpdate.completion_submission || completionUpdate
+              const extractedUrls =
+                extracted.deliverable_urls ||
+                (extracted.deliverable_url ? [extracted.deliverable_url] : [])
+              const extractedFiles =
+                extracted.deliverable_files ||
+                (extracted.deliverable_file ? [extracted.deliverable_file] : [])
+              const extractedNote =
+                extracted.note || extracted.notes || extracted.message || ''
+
+              foundSubmission = {
+                ...(extracted || {}),
+                ...(foundSubmission || {}),
+                id:
+                  foundSubmission?.id ||
+                  extracted.submission_id ||
+                  extracted.id ||
+                  task.open_completion_submission?.id,
+                note: foundSubmission?.note || extractedNote || '',
+                deliverable_urls:
+                  (foundSubmission?.deliverable_urls && foundSubmission.deliverable_urls.length > 0)
+                    ? foundSubmission.deliverable_urls
+                    : extractedUrls,
+                deliverable_files:
+                  (foundSubmission?.deliverable_files && foundSubmission.deliverable_files.length > 0)
+                    ? foundSubmission.deliverable_files
+                    : extractedFiles,
+              }
+            }
           }
         } catch (fallbackErr) {
           console.warn('Failed to load work updates fallback:', fallbackErr)
+        }
+
+        if (isMounted && foundSubmission) {
+          setSubmissionData(foundSubmission)
         }
       } finally {
         if (isMounted) {
@@ -97,19 +138,108 @@ function TaskApprovalModal({
   const isSoloTask = Boolean(isSolo) || Boolean(task.isIndependent)
   const isDirectApproval = isSoloTask && (task.status === 'DIRECT_APPROVAL_REQUIRED' || task.status === 'PENDING_CEO_APPROVAL')
   const isDirectNonCeo = isDirectApproval && currentUser?.role !== 'CEO'
-  const submission = task.open_completion_submission || submissionData || null
-  const submissionId = submission?.id || submission?.submission_id || task.submissionId || null
-  const canDecide = submission?.can_decide === true
 
-  const deliverableUrls =
-    submission?.deliverable_urls ||
-    submission?.deliverables ||
-    (task.deliverable?.type === 'LINK' ? [task.deliverable.value] : [])
+  const rawSub = (task.open_completion_submission && typeof task.open_completion_submission === 'object')
+    ? task.open_completion_submission
+    : {}
+
+  const submission = {
+    ...submissionData,
+    ...rawSub,
+  }
+
+  const submissionId =
+    rawSub.id ||
+    submissionData?.id ||
+    submissionData?.submission_id ||
+    task.submissionId ||
+    task.item_id ||
+    null
+
+  const isAssignee = Boolean(
+    currentUser?.id &&
+    (task.assignee_id || task.assigneeId) &&
+    String(currentUser.id) === String(task.assignee_id || task.assigneeId)
+  )
+
+  const isPmOrCeoOnPmStage =
+    (isPM || currentUser?.role === 'CEO') &&
+    (task.status === 'PENDING_PM_APPROVAL' || rawSub.stage === 'PM_APPROVAL' || submissionData?.stage === 'PM_APPROVAL')
+
+  const isTlOnTlStage =
+    (currentUser?.role === 'TL' || currentUser?.role === 'CEO' || isPM) &&
+    task.status === 'PENDING_TL_REVIEW'
+
+  const canDecide =
+    !isAssignee &&
+    (rawSub.can_decide === true ||
+      submissionData?.can_decide === true ||
+      isPmOrCeoOnPmStage ||
+      isTlOnTlStage ||
+      (currentUser?.role === 'CEO' && isDirectApproval))
+
+  const parseUrls = (val) => {
+    if (!val) return []
+    if (Array.isArray(val)) {
+      return val
+        .map((item) => (typeof item === 'string' ? item : item?.url || item?.link || String(item)))
+        .filter(Boolean)
+    }
+    if (typeof val === 'string') {
+      const trimmed = val.trim()
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        try {
+          const parsed = JSON.parse(trimmed)
+          if (Array.isArray(parsed)) return parseUrls(parsed)
+        } catch {
+          // ignore
+        }
+      }
+      return [trimmed]
+    }
+    return []
+  }
+
+  const getNonEmptyUrls = (...sources) => {
+    for (const src of sources) {
+      const parsed = parseUrls(src)
+      if (parsed.length > 0) return parsed
+    }
+    return []
+  }
+
+  const deliverableUrls = getNonEmptyUrls(
+    rawSub.deliverable_urls,
+    rawSub.deliverables,
+    rawSub.deliverable_url,
+    rawSub.deliverable_links,
+    submissionData?.deliverable_urls,
+    submissionData?.deliverables,
+    submissionData?.deliverable_url,
+    submissionData?.deliverable_links,
+    submissionData?.url,
+    submissionData?.link,
+    task.deliverable?.type === 'LINK' ? [task.deliverable.value] : null,
+    task.deliverable_urls,
+    task.deliverable_url
+  )
 
   const deliverableFiles =
-    submission?.deliverable_files ||
-    submission?.files ||
+    (Array.isArray(rawSub.deliverable_files) && rawSub.deliverable_files.length > 0 ? rawSub.deliverable_files : null) ||
+    (Array.isArray(submissionData?.deliverable_files) && submissionData.deliverable_files.length > 0 ? submissionData.deliverable_files : null) ||
+    (Array.isArray(rawSub.files) ? rawSub.files : null) ||
+    (Array.isArray(submissionData?.files) ? submissionData.files : []) ||
     []
+
+  const submissionNote =
+    rawSub.note ||
+    submissionData?.note ||
+    rawSub.notes ||
+    submissionData?.notes ||
+    submissionData?.message ||
+    task.deliverable_notes ||
+    task.submission_note ||
+    ''
 
   const handleConfirmReject = () => {
     if (!rejectReason.trim()) {
@@ -178,15 +308,22 @@ function TaskApprovalModal({
           <div className="flex items-center justify-between rounded-xl bg-[#f8fafc] p-3 text-xs">
             <span className="text-[#6b7280]">Approval Route:</span>
             <span className="font-bold text-[#111827]">
-              {submission?.routing || (isDirectApproval ? 'Direct PM Approval (CEO Oversight)' : 'Awaiting PM Approval (Team Review)')}
+              {submission?.routing ||
+                (task.status === 'PENDING_PM_APPROVAL'
+                  ? 'Awaiting PM Approval'
+                  : task.status === 'PENDING_TL_REVIEW'
+                    ? 'Team Lead Review'
+                    : isDirectApproval
+                      ? 'Direct PM Approval (CEO Oversight)'
+                      : 'Awaiting PM Approval (Team Review)')}
             </span>
           </div>
 
           {/* Submission Work Note */}
-          {submission?.note && (
-            <div className="rounded-xl bg-[#f8fafc] p-3.5 text-xs text-[#374151]">
+          {submissionNote && (
+            <div className="rounded-xl bg-[#f8fafc] border border-[#e2e8f0] p-3.5 text-xs text-[#374151]">
               <span className="font-bold text-[#111827]">Assignee Submission Note:</span>
-              <p className="mt-1 text-[#4b5563] italic">"{submission.note}"</p>
+              <p className="mt-1 text-[#4b5563] italic">&quot;{submissionNote}&quot;</p>
             </div>
           )}
 

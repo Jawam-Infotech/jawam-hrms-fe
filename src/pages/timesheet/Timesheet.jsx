@@ -1,12 +1,19 @@
-import { useState, useMemo, useContext, useEffect, useCallback, useRef } from 'react'
+import { useState, useMemo, useContext, useEffect, useCallback } from 'react'
 import DashboardLayout from '../../layouts/DashboardLayout'
 import DatePicker from '../../components/ui/DatePicker.jsx'
 import { UserContext } from '../../context/UserContext.jsx'
-import { getEmployees } from '../../services/employeeService.js'
-import { ChevronDown, Search, Clock, RefreshCw, Trash2 } from 'lucide-react'
-
-const PROJECTS_STORAGE_KEY = 'jawam_projects_state_v1'
-const TIMESHEET_STORAGE_KEY = 'jawam_timesheet_entries_v1'
+import { Clock, RefreshCw, Trash2, AlertCircle, CheckCircle2, Send, Lock } from 'lucide-react'
+import { projectsApi, timesheetApi } from '../../services/api/index.js'
+import TLApprovalsQueue from '../../components/timesheet/TLApprovalsQueue.jsx'
+import TimesheetCorrectionModal from '../../components/timesheet/TimesheetCorrectionModal.jsx'
+import DiscrepancyFlagsList from '../../components/timesheet/DiscrepancyFlagsList.jsx'
+import {
+  combineDateAndTime,
+  calculateMinutesFromTimeStrings,
+  calculateMinutesFromInstants,
+  formatMinutes,
+  mapTimesheetApiError,
+} from '../../utils/timesheetUtils.js'
 
 function formatDateISO(date) {
   const d = new Date(date)
@@ -23,10 +30,10 @@ function addDays(date, days) {
 }
 
 function getWeekDates(centerDate) {
-  const d = new Date(centerDate)
+  const d = new Date(`${centerDate}T00:00:00`)
   const day = d.getDay() // 0 Sun - 6 Sat
   // Start from Monday (1)
-  const monday = addDays(d, (day === 0 ? -6 : 1 - day))
+  const monday = addDays(d, day === 0 ? -6 : 1 - day)
   return Array.from({ length: 7 }).map((_, i) => formatDateISO(addDays(monday, i)))
 }
 
@@ -36,179 +43,40 @@ function formatHourHeader(hour) {
   return `${displayHour} ${period}`
 }
 
-function formatTimeRange(startHour, duration) {
-  const startH = Math.floor(startHour)
-  const startM = Math.round((startHour - startH) * 60)
-  const endHTotal = startHour + duration
-  const endH = Math.floor(endHTotal)
-  const endM = Math.round((endHTotal - endH) * 60)
-
-  const endPeriod = endH >= 12 ? 'PM' : 'AM'
-  const displayEndH = endH % 12 || 12
-
-  const startPeriod = startH >= 12 ? 'PM' : 'AM'
-  const displayStartH = startH % 12 || 12
-
-  const startStr = `${displayStartH}:${String(startM).padStart(2, '0')}`
-  const endStr = `${displayEndH}:${String(endM).padStart(2, '0')}`
-
-  if (startPeriod === endPeriod) {
-    return `${startStr} - ${endStr} ${endPeriod}`
+function formatInstantRange(startInstant, endInstant) {
+  try {
+    const s = new Date(startInstant)
+    const e = new Date(endInstant)
+    if (isNaN(s.getTime()) || isNaN(e.getTime())) return ''
+    const formatTime = (d) =>
+      d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+    return `${formatTime(s)} - ${formatTime(e)}`
+  } catch {
+    return ''
   }
-  return `${startStr} ${startPeriod} - ${endStr} ${endPeriod}`
-}
-
-function formatDayLabel(dateStr) {
-  return new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  })
 }
 
 function getDayHeaderDetails(dateStr) {
   try {
     const date = new Date(`${dateStr}T00:00:00`)
     if (isNaN(date.getTime())) {
-      return { dayName: 'MON', dayNum: 19 }
+      return { dayName: 'MON', dayNum: 1 }
     }
     const dayName = date.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase()
     const dayNum = date.getDate()
     return { dayName, dayNum }
   } catch {
-    return { dayName: 'MON', dayNum: 19 }
+    return { dayName: 'MON', dayNum: 1 }
   }
 }
 
-// Timeline starts at 10 AM (Office hours 10:00 AM to 7:00 PM)
-const TIMELINE_START = 10
-const TIMELINE_HOURS = 10 // 10:00 AM to 7:00 PM (10, 11, 12, 13, 14, 15, 16, 17, 18, 19)
-
-// Company-wide employees covering all roles: Employee, TL/PM, HR, CEO
-const DEFAULT_COMPANY_EMPLOYEES = [
-  { id: 'emp-kp', name: 'Kanishk Prashad', role: 'EMPLOYEE', designation: 'UI/UX Designer', department: 'Design' },
-  { id: 'emp-101', name: 'Aman', role: 'EMPLOYEE', designation: 'Frontend Developer', department: 'Engineering' },
-  { id: 'emp-102', name: 'Pradeep', role: 'EMPLOYEE', designation: 'Frontend Developer', department: 'Engineering' },
-  { id: 'emp-103', name: 'Radhika', role: 'EMPLOYEE', designation: 'Frontend Developer', department: 'Engineering' },
-  { id: 'emp-104', name: 'Neha', role: 'EMPLOYEE', designation: 'Frontend Developer', department: 'Engineering' },
-  { id: 'emp-105', name: 'Hemant', role: 'EMPLOYEE', designation: 'Frontend Developer', department: 'Engineering' },
-  { id: 'emp-pv', name: 'Priya Verma', role: 'EMPLOYEE', designation: 'Full Stack Engineer', department: 'Engineering' },
-  { id: 'emp-km', name: 'Karan Mehra', role: 'EMPLOYEE', designation: 'DevOps Specialist', department: 'DevOps' },
-  { id: 'emp-sk', name: 'Shivani k', role: 'TL', designation: 'Team Leader', department: 'Engineering' },
-  { id: 'emp-rs', name: 'Rajesh Singh', role: 'TL', designation: 'Project Manager', department: 'Management' },
-  { id: 'emp-hr1', name: 'Neha Sharma', role: 'HR', designation: 'HR Specialist', department: 'Human Resources' },
-  { id: 'emp-hr2', name: 'Pooja Sharma', role: 'HR', designation: 'HR Manager', department: 'Human Resources' },
-  { id: 'emp-ceo', name: 'Gaurav Pandey', role: 'CEO', designation: 'Chief Executive Officer', department: 'Executive' },
-]
-
-// Fallback initial projects if storage is unpopulated
-const getFallbackProjects = () => [
-  {
-    id: 'website-redesign',
-    title: 'Website Redesign',
-    status: 'ACTIVE',
-    members: [
-      { id: 'emp-kp', name: 'Kanishk Prashad' },
-      { id: 'emp-101', name: 'Aman' },
-    ],
-    tasks: [
-      { id: 't-wr-1', name: 'Landing page design', assignee: 'Kanishk Prashad' },
-      { id: 't-wr-2', name: 'Frontend Hero & Component Layouts', assignee: 'Aman' },
-    ],
-  },
-  {
-    id: 'hrms',
-    title: 'HRMS NextGen Suite',
-    status: 'ACTIVE',
-    members: [
-      { id: 'emp-kp', name: 'Kanishk Prashad' },
-      { id: 'emp-sk', name: 'Shivani k' },
-    ],
-    tasks: [
-      { id: 't-1', name: 'Dashboard UI Architecture', assignee: 'Kanishk Prashad' },
-      { id: 't-2', name: 'Attendance Geolocation Punch', assignee: 'Kanishk Prashad' },
-      { id: 't-3', name: 'Sprint Planning & Architecture Sync', assignee: 'Shivani k' },
-    ],
-  },
-  {
-    id: 'mobile-app',
-    title: 'Employee Mobile Self-Service',
-    status: 'ACTIVE',
-    members: [
-      { id: 'emp-kp', name: 'Kanishk Prashad' },
-      { id: 'emp-sk', name: 'Shivani k' },
-      { id: 'emp-pv', name: 'Priya Verma' },
-    ],
-    tasks: [
-      { id: 't-7', name: 'Push Notifications Hook', assignee: 'Priya Verma' },
-      { id: 't-8', name: 'Code Review & PR Approvals', assignee: 'Shivani k' },
-    ],
-  },
-  {
-    id: 'design-system',
-    title: 'Design System & UI Library',
-    status: 'ACTIVE',
-    members: [
-      { id: 'emp-kp', name: 'Kanishk Prashad' },
-      { id: 'emp-101', name: 'Aman' },
-    ],
-    tasks: [
-      { id: 't-ds-1', name: 'Figma Design Tokens', assignee: 'Kanishk Prashad' },
-      { id: 't-ds-2', name: 'Tailwind UI Consistency', assignee: 'Aman' },
-    ],
-  },
-]
-
-function loadProjects() {
-  try {
-    const saved = localStorage.getItem(PROJECTS_STORAGE_KEY)
-    if (saved) return JSON.parse(saved)
-  } catch (e) {
-    console.error('Error loading projects in Timesheet', e)
-  }
-  return getFallbackProjects()
-}
-
-// Loads ONLY user-filled entries from localStorage (strictly no default/dummy entries)
-function loadInitialEntries() {
-  try {
-    const saved = localStorage.getItem(TIMESHEET_STORAGE_KEY)
-    if (saved) {
-      const parsed = JSON.parse(saved)
-      if (Array.isArray(parsed)) {
-        // Strip out any previous demo, seeded, or placeholder entries
-        const userFilledOnly = parsed.filter((e) => {
-          if (!e || typeof e !== 'object') return false
-          const idStr = String(e.id || '')
-          if (idStr.startsWith('demo-') || idStr.startsWith('seed-')) return false
-          if (e.id === 1729580400001 || e.id === 1729580400002) return false
-          if (e.task === 'Emailed' || e.description === 'Emailed') return false
-          if (e.project === 'HR Operations' && (!e.userRole || e.userRole !== 'HR')) return false
-          if (e.task === 'Break' || e.project === 'Break') return false
-          return true
-        })
-        try {
-          localStorage.setItem(TIMESHEET_STORAGE_KEY, JSON.stringify(userFilledOnly))
-        } catch (e) {
-          console.error('Failed to sync cleaned timesheet entries', e)
-        }
-        return userFilledOnly
-      }
-    }
-  } catch (e) {
-    console.error('Error loading timesheet entries', e)
-  }
-  return [] // Nothing by default!
-}
+const TIMELINE_START = 8 // Timeline starts at 8:00 AM
+const TIMELINE_HOURS = 12 // 8:00 AM to 8:00 PM (12 hours)
 
 export default function Timesheet() {
   const { user } = useContext(UserContext)
   const currentUser = useMemo(() => {
-    return (user && user.name) ? user : {
-      name: 'Kanishk Prashad',
-      role: 'EMPLOYEE',
-    }
+    return user && user.name ? user : { name: 'User', role: 'EMPLOYEE' }
   }, [user])
 
   const isCEO = useMemo(() => {
@@ -219,328 +87,544 @@ export default function Timesheet() {
     return String(currentUser?.role || '').trim().toUpperCase() === 'HR'
   }, [currentUser])
 
-  // CEO View Modes: 'inspector' (Image 2) or 'personal' (log personal hours)
-  const [ceoMode, setCeoMode] = useState('inspector')
+  const isTL = useMemo(() => {
+    return String(currentUser?.role || '').trim().toUpperCase() === 'TL'
+  }, [currentUser])
 
-  // Available employees list across company
-  const [employeeList, setEmployeeList] = useState(DEFAULT_COMPANY_EMPLOYEES)
-  const [selectedEmployee, setSelectedEmployee] = useState(DEFAULT_COMPANY_EMPLOYEES[0])
-  const [employeeSearchQuery, setEmployeeSearchQuery] = useState('')
-  const [isEmployeeDropdownOpen, setIsEmployeeDropdownOpen] = useState(false)
-  const dropdownRef = useRef(null)
+  // HR and CEO cannot submit timesheets (G-10, P5 Amendment A)
+  const canSubmitTimesheet = useMemo(() => {
+    return !isCEO && !isHR
+  }, [isCEO, isHR])
 
-  // Calendar State
-  const [view, setView] = useState('day') // 'day' or 'week'
+  // Server-configured company date
+  const [serverToday, setServerToday] = useState(formatDateISO(new Date()))
   const [selectedDate, setSelectedDate] = useState(formatDateISO(new Date()))
-  const [entries, setEntries] = useState(loadInitialEntries)
-  const [projects, setProjects] = useState(loadProjects)
+  const [view, setView] = useState('day') // 'day', 'week', or 'approvals'
 
-  // Fetch company employees dynamically from API if available
+  // Projects & Tasks from API
+  const [userProjects, setUserProjects] = useState([])
+  const [isLoadingProjects, setIsLoadingProjects] = useState(false)
+  const [availableTasks, setAvailableTasks] = useState([])
+  const [isLoadingTasks, setIsLoadingTasks] = useState(false)
+
+  // Form State
+  const [selectedProjectId, setSelectedProjectId] = useState('')
+  const [selectedTaskId, setSelectedTaskId] = useState('')
+  const [startTime, setStartTime] = useState('')
+  const [endTime, setEndTime] = useState('')
+  const [formDescription, setFormDescription] = useState('')
+
+  // Day View State (from API GET /timesheet/day/)
+  const [dayViewData, setDayViewData] = useState({
+    date: selectedDate,
+    total_minutes: 0,
+    segments: [],
+    budget: null,
+  })
+  const [isLoadingDay, setIsLoadingDay] = useState(false)
+  const [dayError, setDayError] = useState(null)
+
+  // Own Submission Status for selectedDate (GET /timesheet/submissions/?date=)
+  const [currentSubmission, setCurrentSubmission] = useState(null)
+  const [currentCorrection, setCurrentCorrection] = useState(null)
+  const [isSubmittingDay, setIsSubmittingDay] = useState(false)
+  const [submissionFeedback, setSubmissionFeedback] = useState(null)
+
+  const hasPendingCorrection = useMemo(() => {
+    return currentCorrection && currentCorrection.status === 'PENDING'
+  }, [currentCorrection])
+
+  const hasRejectedCorrection = useMemo(() => {
+    return currentCorrection && currentCorrection.status === 'REJECTED'
+  }, [currentCorrection])
+
+  // Day lock status: locked when submitted or approved (TS-D-49)
+  const isDayLocked = useMemo(() => {
+    if (!currentSubmission) return false
+    return currentSubmission.status === 'SUBMITTED' || currentSubmission.status === 'APPROVED'
+  }, [currentSubmission])
+
+  // Weekly Summary State (from API GET /timesheet/week/)
+  const [weeklyData, setWeeklyData] = useState(null)
+  const [isLoadingWeek, setIsLoadingWeek] = useState(false)
+
+  // TL Approvals Queue State (GET /timesheet/approvals/queue/)
+  const [approvalQueue, setApprovalQueue] = useState([])
+  const [isLoadingQueue, setIsLoadingQueue] = useState(false)
+  const [queueError, setQueueError] = useState(null)
+  const [isDecidingSubmission, setIsDecidingSubmission] = useState(false)
+  const [decisionError, setDecisionError] = useState(null)
+
+  // Actions & Feedbacks
+  const [isSavingSession, setIsSavingSession] = useState(false)
+  const [formError, setFormError] = useState(null)
+  const [formSuccess, setFormSuccess] = useState(null)
+  const [deletingSessionId, setDeletingSessionId] = useState(null)
+  const [isCorrectionModalOpen, setIsCorrectionModalOpen] = useState(false)
+
+  // 1. Fetch server today on mount (TS-D-104)
   useEffect(() => {
-    let isMounted = true
-    getEmployees()
-      .then((res) => {
-        if (!isMounted || !res?.employees?.length) return
-        const normalized = res.employees.map((e) => ({
-          id: e.id || e.user_id,
-          name: e.name || `${e.firstName || ''} ${e.lastName || ''}`.trim() || 'Employee',
-          role: e.role || 'EMPLOYEE',
-          designation: e.designation || e.role || 'Staff',
-          department: e.department || 'Operations',
-        }))
+    timesheetApi
+      .getCurrentDate()
+      .then((data) => {
+        if (data?.date) {
+          setServerToday(data.date)
+          setSelectedDate(data.date)
+        }
+      })
+      .catch((err) => {
+        console.warn('Could not fetch server current-date, using fallback:', err)
+      })
+  }, [])
 
-        setEmployeeList((prev) => {
-          const map = new Map()
-          prev.forEach((emp) => map.set(emp.name.toLowerCase(), emp))
-          normalized.forEach((emp) => map.set(emp.name.toLowerCase(), emp))
-          return Array.from(map.values())
+  // 2. Fetch Projects where user is an active member (TS-D-54, frontend-handoff.md:157)
+  const loadProjects = useCallback(async () => {
+    if (isCEO) {
+      setUserProjects([])
+      return
+    }
+    setIsLoadingProjects(true)
+    try {
+      const res = await projectsApi.getProjects()
+      const list = res?.data?.results || res?.results || (Array.isArray(res) ? res : [])
+      const curId = currentUser?.id ? String(currentUser.id) : ''
+      const curName = (currentUser?.name || '').trim().toLowerCase()
+
+      const candidateProjects = list.filter((p) => p.status !== 'ARCHIVED' && p.status !== 'CANCELLED')
+
+      if (isHR) {
+        setUserProjects(candidateProjects)
+        return
+      }
+
+      // Check active membership (TS-D-54, frontend-handoff.md:157)
+      const memberChecks = await Promise.all(
+        candidateProjects.map(async (p) => {
+          let members = p.members
+          if (!Array.isArray(members) && projectsApi.getMembers) {
+            try {
+              const mRes = await projectsApi.getMembers(p.id)
+              members = mRes?.data?.results || mRes?.results || (Array.isArray(mRes) ? mRes : [])
+            } catch {
+              members = []
+            }
+          }
+          const membersList = Array.isArray(members) ? members : []
+          return membersList.some((m) => {
+            const mId = String(m.id || m.user_id || '')
+            const mName = (m.name || m.user_name || '').trim().toLowerCase()
+            return (curId && mId === curId) || (curName && mName === curName)
+          })
         })
+      )
+
+      const memberProjects = candidateProjects.filter((_, idx) => memberChecks[idx])
+      setUserProjects(memberProjects)
+    } catch (err) {
+      console.error('Failed to load projects for timesheet', err)
+      setUserProjects([])
+    } finally {
+      setIsLoadingProjects(false)
+    }
+  }, [currentUser, isCEO, isHR])
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadProjects()
+  }, [loadProjects])
+
+  // 3. Fetch Tasks for selected project (TODO, IN_PROGRESS, BLOCKED only) (TS-D-96)
+  useEffect(() => {
+    if (!selectedProjectId) {
+      return
+    }
+
+    let isMounted = true
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setIsLoadingTasks(true)
+    projectsApi
+      .getTasks(selectedProjectId)
+      .then((res) => {
+        if (!isMounted) return
+        const list = res?.data?.results || res?.results || (Array.isArray(res) ? res : [])
+        const curId = currentUser?.id ? String(currentUser.id) : ''
+        const curName = (currentUser?.name || '').trim().toLowerCase()
+        const eligibleStatuses = ['TODO', 'IN_PROGRESS', 'BLOCKED']
+
+        const myTasks = list.filter((t) => {
+          const status = String(t.status || '').toUpperCase()
+          if (!eligibleStatuses.includes(status)) return false
+          if (isHR || isCEO) return true
+          const tAssigneeId = String(t.assignee_id || t.assigneeId || '')
+          const tAssigneeName = (t.assignee_name || t.assignee || '').trim().toLowerCase()
+          return (curId && tAssigneeId === curId) || (curName && tAssigneeName === curName)
+        })
+        setAvailableTasks(myTasks)
       })
-      .catch(() => {
-        // Fallback pre-seeded
+      .catch((err) => {
+        if (!isMounted) return
+        console.error('Failed to load project tasks', err)
+        setAvailableTasks([])
       })
+      .finally(() => {
+        if (isMounted) setIsLoadingTasks(false)
+      })
+
     return () => {
       isMounted = false
     }
-  }, [])
+  }, [selectedProjectId, currentUser, isHR, isCEO])
 
-  // Close dropdown on outside click
-  useEffect(() => {
-    function handleClickOutside(event) {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
-        setIsEmployeeDropdownOpen(false)
-      }
+  // 4. Fetch Day View segments & budget for selected date
+  const fetchDayData = useCallback(async (dateStr, preserveFeedback = false) => {
+    setIsLoadingDay(true)
+    setDayError(null)
+    if (!preserveFeedback) {
+      setSubmissionFeedback(null)
     }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
-
-  // Re-sync projects dynamically
-  const syncProjectsFromStorage = useCallback(() => {
-    setProjects(loadProjects())
-  }, [])
-
-  useEffect(() => {
-    window.addEventListener('focus', syncProjectsFromStorage)
-    window.addEventListener('storage', syncProjectsFromStorage)
-    return () => {
-      window.removeEventListener('focus', syncProjectsFromStorage)
-      window.removeEventListener('storage', syncProjectsFromStorage)
-    }
-  }, [syncProjectsFromStorage])
-
-  // Sync entries to localStorage
-  useEffect(() => {
     try {
-      localStorage.setItem(TIMESHEET_STORAGE_KEY, JSON.stringify(entries))
-    } catch (e) {
-      console.error('Error saving timesheet entries to localStorage', e)
-    }
-  }, [entries])
+      const [data, subs, corrs] = await Promise.all([
+        timesheetApi.getDayView(dateStr),
+        timesheetApi.getOwnSubmissions(dateStr).catch((err) => {
+          console.warn('Could not load own submissions for date', err)
+          return []
+        }),
+        typeof timesheetApi.getCorrections === 'function'
+          ? timesheetApi.getCorrections({ date: dateStr }).catch((err) => {
+              console.warn('Could not load corrections for date', err)
+              return []
+            })
+          : Promise.resolve([]),
+      ])
+      setDayViewData(data || { date: dateStr, total_minutes: 0, segments: [], budget: null })
+      const subList = Array.isArray(subs) ? subs : (subs?.results || [])
+      const latestSub = subList.length > 0 ? subList[subList.length - 1] : null
+      setCurrentSubmission(latestSub)
 
-  // Filter projects for the logged-in employee
-  const userProjects = useMemo(() => {
-    const currentUserName = currentUser?.name?.trim().toLowerCase()
-    const currentUserId = currentUser?.id
-
-    return projects.filter((p) => {
-      if (p.status === 'ARCHIVED' || p.status === 'CANCELLED') return false
-      if (isCEO || isHR) return true
-      return (p.members || []).some(
-        (m) =>
-          (m.name && m.name.trim().toLowerCase() === currentUserName) ||
-          (m.id && m.id === currentUserId) ||
-          (currentUserName && m.name && currentUserName.includes(m.name.trim().toLowerCase())) ||
-          (currentUserName && m.name && m.name.trim().toLowerCase().includes(currentUserName)),
-      )
-    })
-  }, [projects, currentUser, isCEO, isHR])
-
-  // Form state for Personal Entry
-  const [formDate, setFormDate] = useState(selectedDate)
-  const [formProject, setFormProject] = useState('')
-  const [formTask, setFormTask] = useState('')
-  const [formHours, setFormHours] = useState('')
-  const [formMinutes, setFormMinutes] = useState('0')
-  const [formDescription, setFormDescription] = useState('')
-
-  // Currently selected project object
-  const selectedProjectObj = useMemo(() => {
-    return userProjects.find((p) => (p.title || p.name) === formProject)
-  }, [userProjects, formProject])
-
-  // Tasks assigned across projects
-  const allUserAssignedTasks = useMemo(() => {
-    const currentUserName = currentUser?.name?.trim().toLowerCase()
-    const currentUserId = currentUser?.id
-
-    const list = []
-    userProjects.forEach((proj) => {
-      const projName = proj.title || proj.name || 'Project'
-      const isSolo = proj.staffingMode === 'SOLO' || proj.isSoloProject
-      const tasks = (proj.tasks || []).filter((t) => t.status !== 'CANCELLED')
-
-      tasks.forEach((t) => {
-        const matchesName =
-          t.assignee &&
-          (t.assignee.trim().toLowerCase() === currentUserName ||
-            (currentUserName && t.assignee.trim().toLowerCase().includes(currentUserName)) ||
-            (currentUserName && currentUserName.includes(t.assignee.trim().toLowerCase())))
-        const matchesId = t.assigneeId && t.assigneeId === currentUserId
-
-        if (isCEO || matchesName || matchesId || isSolo) {
-          list.push({
-            taskName: t.name,
-            projectName: projName,
-          })
-        }
+      const rawCorrs = Array.isArray(corrs) ? corrs : (corrs?.results || [])
+      const dateCorrs = rawCorrs.filter((c) => {
+        const cDate = c.date || c.local_date
+        return !cDate || cDate === dateStr
       })
-    })
-    return list
-  }, [userProjects, currentUser, isCEO])
-
-  const availableProjectTasks = useMemo(() => {
-    if (!selectedProjectObj) return []
-    const currentUserName = currentUser?.name?.trim().toLowerCase()
-    const currentUserId = currentUser?.id
-    const isSolo = selectedProjectObj.staffingMode === 'SOLO' || selectedProjectObj.isSoloProject
-
-    const allTasksInProject = (selectedProjectObj.tasks || []).filter(
-      (t) => t.status !== 'CANCELLED',
-    )
-
-    const userAssigned = allTasksInProject.filter((t) => {
-      if (isCEO || isSolo) return true
-      const matchesName =
-        t.assignee &&
-        (t.assignee.trim().toLowerCase() === currentUserName ||
-          (currentUserName && t.assignee.trim().toLowerCase().includes(currentUserName)) ||
-          (currentUserName && currentUserName.includes(t.assignee.trim().toLowerCase())))
-      const matchesId = t.assigneeId && t.assigneeId === currentUserId
-      return matchesName || matchesId
-    })
-
-    const finalTasks = userAssigned.length > 0 ? userAssigned : allTasksInProject
-    return finalTasks.map((t) => t.name)
-  }, [selectedProjectObj, currentUser, isCEO])
-
-  const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate])
-
-  const handleProjectChange = (e) => {
-    const newProject = e.target.value
-    setFormProject(newProject)
-    setFormTask('')
-  }
-
-  const handleTaskChange = (e) => {
-    const taskName = e.target.value
-    setFormTask(taskName)
-    if (!formProject && taskName) {
-      const match = allUserAssignedTasks.find((t) => t.taskName === taskName)
-      if (match && match.projectName) {
-        setFormProject(match.projectName)
-      }
+      const sortedCorrs = [...dateCorrs].sort((a, b) => {
+        const timeA = a.created_at ? new Date(a.created_at).getTime() : (a.id || 0)
+        const timeB = b.created_at ? new Date(b.created_at).getTime() : (b.id || 0)
+        return timeA - timeB
+      })
+      const latestCorr = sortedCorrs.length > 0 ? sortedCorrs[sortedCorrs.length - 1] : null
+      setCurrentCorrection(latestCorr)
+    } catch (err) {
+      const mapped = mapTimesheetApiError(err, 'Failed to load day timesheet')
+      setDayError(mapped.message)
+      setDayViewData({ date: dateStr, total_minutes: 0, segments: [], budget: null })
+      setCurrentSubmission(null)
+      setCurrentCorrection(null)
+    } finally {
+      setIsLoadingDay(false)
     }
-  }
+  }, [])
 
-  const handleReset = () => {
-    setFormDate(selectedDate)
-    setFormProject('')
-    setFormTask('')
-    setFormHours('')
-    setFormMinutes('0')
+  // 5. Fetch Weekly Summary for selected date
+  const fetchWeekData = useCallback(async (dateStr) => {
+    setIsLoadingWeek(true)
+    try {
+      const data = await timesheetApi.getWeeklySummary(dateStr)
+      setWeeklyData(data)
+    } catch (err) {
+      console.warn('Could not load weekly summary', err)
+      setWeeklyData(null)
+    } finally {
+      setIsLoadingWeek(false)
+    }
+  }, [])
+
+  // 6. Fetch Approvals Queue for TL & CEO (GET /timesheet/approvals/queue/ and GET /timesheet/corrections/)
+  const loadApprovalQueue = useCallback(async () => {
+    if (!isTL && !isCEO) return
+    setIsLoadingQueue(true)
+    setQueueError(null)
+    try {
+      const [submissionsRes, correctionsRes] = await Promise.all([
+        timesheetApi.getApprovalQueue(),
+        typeof timesheetApi.getCorrections === 'function'
+          ? timesheetApi.getCorrections({ status: 'PENDING', direct_reports_only: true }).catch((err) => {
+              console.warn('Failed to load corrections queue:', err)
+              return []
+            })
+          : Promise.resolve([]),
+      ])
+      const subs = Array.isArray(submissionsRes) ? submissionsRes : (submissionsRes?.results || [])
+      const rawCorrs = Array.isArray(correctionsRes) ? correctionsRes : (correctionsRes?.results || [])
+      const pendingCorrs = rawCorrs
+        .filter((c) => String(c.status || '').toUpperCase() === 'PENDING')
+        .map((c) => ({
+          ...c,
+          isCorrection: true,
+          status: 'CORRECTION_PENDING',
+          segments: c.entries || c.segments || [],
+        }))
+
+      setApprovalQueue([...subs, ...pendingCorrs])
+    } catch (err) {
+      console.warn('Failed to load approval queue:', err)
+      const mapped = mapTimesheetApiError(err, 'Failed to load approvals queue')
+      setQueueError(mapped.message)
+      setApprovalQueue([])
+    } finally {
+      setIsLoadingQueue(false)
+    }
+  }, [isTL, isCEO])
+
+  useEffect(() => {
+    if (view === 'day') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      void fetchDayData(selectedDate)
+    } else if (view === 'week') {
+      void fetchWeekData(selectedDate)
+    } else if (view === 'approvals' && (isTL || isCEO)) {
+      void loadApprovalQueue()
+    }
+  }, [selectedDate, view, isTL, isCEO, fetchDayData, fetchWeekData, loadApprovalQueue])
+
+  // Initial load of approval queue for badge count if user is TL or CEO
+  useEffect(() => {
+    if (isTL || isCEO) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      void loadApprovalQueue()
+    }
+  }, [isTL, isCEO, loadApprovalQueue])
+
+  // Duration in minutes calculated live from start and end times
+  const liveDurationMinutes = useMemo(() => {
+    return calculateMinutesFromTimeStrings(startTime, endTime)
+  }, [startTime, endTime])
+
+  const handleResetForm = (clearSuccess = true) => {
+    setStartTime('')
+    setEndTime('')
+    setSelectedProjectId('')
+    setSelectedTaskId('')
+    setAvailableTasks([])
     setFormDescription('')
+    setFormError(null)
+    if (clearSuccess) {
+      setFormSuccess(null)
+    }
   }
 
-  const handleSave = () => {
-    const hourValue = parseInt(formHours, 10) || 0
-    const minuteValue = parseInt(formMinutes, 10) || 0
-    if (!formDate || (hourValue === 0 && minuteValue === 0)) return
+  // 6. Save Session (POST /timesheet/sessions/)
+  const handleSaveSession = async (e) => {
+    e?.preventDefault()
+    setFormError(null)
+    setFormSuccess(null)
 
-    if (!isHR && !isCEO) {
-      if (!formProject) return
-      if (!formTask) return
+    if (!selectedDate) {
+      setFormError('Please select a date.')
+      return
     }
 
-    const duration = hourValue + minuteValue / 60
-    const entryProject = formProject || (isHR ? 'Human Resources' : 'General Project')
-    const entryTask = formTask || (formDescription.trim() || 'General Task')
-
-    // Calculate start time based on existing entries on that date for this user
-    const userEntriesOnDate = entries
-      .filter((e) => e.date === formDate && (e.userName === currentUser.name || !e.userName))
-      .sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0))
-
-    let nextStartHour = TIMELINE_START
-    userEntriesOnDate.forEach((e) => {
-      const eStart = e.startHour !== undefined && e.startHour !== null && e.startHour >= nextStartHour
-        ? e.startHour
-        : nextStartHour
-      nextStartHour = eStart + (Number(e.duration) || 1)
-    })
-
-    const newEntry = {
-      id: Date.now(),
-      date: formDate,
-      userName: currentUser?.name || 'User',
-      userRole: currentUser?.role || 'EMPLOYEE',
-      userId: currentUser?.id || null,
-      project: entryProject,
-      task: entryTask,
-      duration,
-      description: formDescription,
-      startHour: nextStartHour,
+    // Future date validation (D-47)
+    if (selectedDate > serverToday) {
+      setFormError('Cannot log time in advance (future dates prohibited).')
+      return
     }
-    setEntries((s) => [...s, newEntry])
-    handleReset()
+
+    if (!startTime || !endTime) {
+      setFormError('Both Start Time and End Time are required.')
+      return
+    }
+
+    if (liveDurationMinutes <= 0) {
+      setFormError('End time must be after start time.')
+      return
+    }
+
+    // Category determination
+    let category = 'PROJECT'
+    let projId = selectedProjectId ? Number(selectedProjectId) : null
+    let taskId = selectedTaskId ? Number(selectedTaskId) : null
+
+    if (isCEO) {
+      category = 'EXECUTIVE_GOVERNANCE'
+      projId = null
+      taskId = null
+    } else if (isHR && !selectedProjectId) {
+      category = 'HR_VIRTUAL'
+      projId = null
+      taskId = null
+    } else {
+      if (!selectedProjectId) {
+        setFormError('Please select a project.')
+        return
+      }
+      if (!selectedTaskId) {
+        setFormError('Please select an assigned task.')
+        return
+      }
+    }
+
+    const payload = {
+      category,
+      project_id: projId,
+      task_id: taskId,
+      start_at: combineDateAndTime(selectedDate, startTime),
+      end_at: combineDateAndTime(selectedDate, endTime),
+      description: formDescription.trim(),
+    }
+
+    setIsSavingSession(true)
+    try {
+      await timesheetApi.createSession(payload)
+      setFormSuccess('Work session logged successfully.')
+      handleResetForm(false)
+      await fetchDayData(selectedDate)
+    } catch (err) {
+      const mapped = mapTimesheetApiError(err, 'Failed to save timesheet entry.')
+      if (mapped.code === 'overlap') {
+        setFormError('Overlapping work sessions for the same employee are prohibited.')
+      } else if (mapped.code === 'daily_cap') {
+        setFormError('Combined Timesheet duration on one calendar day cannot exceed 24 hours.')
+      } else if (mapped.code === 'not_an_active_member') {
+        setFormError('Active Project membership is required to log time against a Project.')
+      } else if (mapped.code === 'task_not_eligible') {
+        setFormError('Only tasks in TODO, IN_PROGRESS, or BLOCKED status can be logged.')
+      } else if (mapped.code === 'day_locked' || mapped.code === 'submitted') {
+        setFormError('This day is locked for review or approved.')
+      } else {
+        setFormError(mapped.message)
+      }
+    } finally {
+      setIsSavingSession(false)
+    }
   }
 
-  const handleDeleteEntry = (entryId) => {
-    setEntries((s) => s.filter((e) => e.id !== entryId))
+  // 7. Delete Session (DELETE /timesheet/sessions/{id}/)
+  const handleDeleteSession = async (sessionId) => {
+    if (!sessionId) return
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      const confirmed = window.confirm('Are you sure you want to delete this work session?')
+      if (!confirmed) return
+    }
+    setDeletingSessionId(sessionId)
+    try {
+      await timesheetApi.deleteSession(sessionId)
+      await fetchDayData(selectedDate)
+    } catch (err) {
+      const mapped = mapTimesheetApiError(err, 'Failed to delete session.')
+      alert(mapped.message)
+    } finally {
+      setDeletingSessionId(null)
+    }
   }
 
-  // Target employee whose timesheet is being inspected
-  const targetEmployee = isCEO ? selectedEmployee : currentUser
+  // 8. Submit Day's Timesheet (POST /timesheet/submissions/)
+  const handleSubmitDay = async () => {
+    if (!selectedDate) return
+    if (!canSubmitTimesheet) {
+      setSubmissionFeedback({ type: 'error', message: 'HR and CEO roles cannot submit timesheets (G-10).' })
+      return
+    }
+    if ((dayViewData?.total_minutes || 0) <= 0) {
+      setSubmissionFeedback({ type: 'error', message: 'Cannot submit an empty day (TS-D-49). Please log at least one work session first.' })
+      return
+    }
 
-  // Filter entries to only show what has actually been logged for this person
-  const filteredEntries = useMemo(() => {
-    const empName = targetEmployee?.name?.trim().toLowerCase()
-    const empId = targetEmployee?.id
-    const isTargetHR = String(targetEmployee?.role || '').toUpperCase() === 'HR'
-
-    return entries.filter((e) => {
-      if (!e) return false
-
-      // Prevent any leaked "HR Operations" from showing up for non-HR
-      if ((e.project === 'HR Operations' || e.task === 'HR Operations') && !isTargetHR) {
-        return false
+    setIsSubmittingDay(true)
+    setSubmissionFeedback(null)
+    try {
+      const sub = await timesheetApi.submitDay(selectedDate)
+      setCurrentSubmission(sub)
+      setSubmissionFeedback({ type: 'success', message: 'Timesheet submitted successfully for reporting TL review.' })
+      try {
+        const [dayData, subs] = await Promise.all([
+          timesheetApi.getDayView(selectedDate),
+          timesheetApi.getOwnSubmissions(selectedDate).catch(() => []),
+        ])
+        if (dayData) setDayViewData(dayData)
+        const subList = Array.isArray(subs) ? subs : (subs?.results || [])
+        const latestSub = subList.length > 0 ? subList[subList.length - 1] : sub
+        setCurrentSubmission(latestSub)
+      } catch (e) {
+        console.warn('Could not refresh day view after submission', e)
       }
-
-      // Match by explicit userName
-      if (e.userName) {
-        const uName = e.userName.trim().toLowerCase()
-        if (empName && (uName === empName || uName.includes(empName) || empName.includes(uName))) {
-          return true
-        }
-        return false
+    } catch (err) {
+      const mapped = mapTimesheetApiError(err, 'Failed to submit timesheet.')
+      if (mapped.code === 'submission_forbidden') {
+        setSubmissionFeedback({ type: 'error', message: 'HR and CEO roles cannot submit timesheets (G-10).' })
+      } else if (mapped.code === 'empty_day') {
+        setSubmissionFeedback({ type: 'error', message: 'Cannot submit an empty day (TS-D-49).' })
+      } else if (mapped.code === 'already_submitted') {
+        setSubmissionFeedback({ type: 'error', message: 'This day is already submitted for review.' })
+      } else if (mapped.code === 'already_approved') {
+        setSubmissionFeedback({ type: 'error', message: 'This day is already approved and locked.' })
+      } else {
+        setSubmissionFeedback({ type: 'error', message: mapped.message })
       }
+    } finally {
+      setIsSubmittingDay(false)
+    }
+  }
 
-      // Match by explicit userId
-      if (e.userId && empId) {
-        return e.userId === empId
+  // 9. TL Decision Handlers (POST /timesheet/submissions/{id}/decision/ or /timesheet/corrections/{id}/decision/)
+  const handleApproveSubmission = async (submissionId, item) => {
+    setIsDecidingSubmission(true)
+    setDecisionError(null)
+    try {
+      if (item?.isCorrection) {
+        await timesheetApi.decideCorrection(submissionId, { action: 'APPROVE' })
+      } else {
+        await timesheetApi.decideSubmission(submissionId, { action: 'APPROVE' })
       }
+      await loadApprovalQueue()
+    } catch (err) {
+      const mapped = mapTimesheetApiError(err, 'Failed to approve item')
+      if (mapped.code === 'self_approval') {
+        setDecisionError('Self-approval is strictly prohibited (TS-D-52).')
+      } else if (mapped.code === 'not_approver') {
+        setDecisionError('You are not the designated reporting manager for this employee (TS-D-52).')
+      } else {
+        setDecisionError(mapped.message)
+      }
+    } finally {
+      setIsDecidingSubmission(false)
+    }
+  }
 
-      // If legacy entry without user tag, only show if currentUser matches and user is non-CEO
-      if (!isCEO && e.project !== 'HR Operations' && e.task !== 'Emailed') {
-        return true
+  const handleRejectSubmission = async (submissionId, reason, item) => {
+    setIsDecidingSubmission(true)
+    setDecisionError(null)
+    try {
+      if (item?.isCorrection) {
+        await timesheetApi.decideCorrection(submissionId, { action: 'REJECT', reason })
+      } else {
+        await timesheetApi.decideSubmission(submissionId, { action: 'REJECT', reason })
+      }
+      await loadApprovalQueue()
+      return true
+    } catch (err) {
+      const mapped = mapTimesheetApiError(err, 'Failed to reject item')
+      if (mapped.code === 'reason_required') {
+        setDecisionError('A specific rejection reason is mandatory (TS-D-49).')
+      } else if (mapped.code === 'self_approval') {
+        setDecisionError('Self-approval is strictly prohibited (TS-D-52).')
+      } else if (mapped.code === 'not_approver') {
+        setDecisionError('You are not the designated reporting manager for this employee (TS-D-52).')
+      } else {
+        setDecisionError(mapped.message)
       }
       return false
-    })
-  }, [entries, targetEmployee, isCEO])
-
-  const scheduleEntries = (dayEntries) => {
-    let currentStart = TIMELINE_START
-    const sorted = [...dayEntries].sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0))
-    return sorted.map((entry) => {
-      let start = entry.startHour !== undefined && entry.startHour !== null ? entry.startHour : null
-      // Shift any previous 8 AM entries to office timing 10 AM
-      if (start !== null && start < TIMELINE_START) {
-        start = TIMELINE_START
-      }
-      if (start === null || start < currentStart) {
-        start = currentStart
-        currentStart += entry.duration || 1
-      } else {
-        currentStart = Math.max(currentStart, start + (entry.duration || 1))
-      }
-      return {
-        ...entry,
-        computedStart: start,
-      }
-    })
+    } finally {
+      setIsDecidingSubmission(false)
+    }
   }
 
-  const entriesForDay = useMemo(() => {
-    return filteredEntries.filter((e) => e.date === selectedDate)
-  }, [filteredEntries, selectedDate])
-
-  const scheduledDayEntries = useMemo(() => {
-    return scheduleEntries(entriesForDay)
-  }, [entriesForDay])
-
-  const entriesByDate = useMemo(() => {
-    const map = {}
-    weekDates.forEach((d) => {
-      map[d] = []
+  const handleCorrectionSuccess = () => {
+    setSubmissionFeedback({
+      type: 'success',
+      message: 'Post-approval correction submitted successfully (TS-D-93). Awaiting TL review.',
     })
-    filteredEntries.forEach((e) => {
-      if (map[e.date]) map[e.date].push(e)
-    })
-    Object.keys(map).forEach((date) => {
-      map[date] = scheduleEntries(map[date])
-    })
-    return map
-  }, [filteredEntries, weekDates])
+    void fetchDayData(selectedDate, true)
+  }
 
   const moveDate = (amount) => {
     if (view === 'week') {
@@ -550,47 +634,12 @@ export default function Timesheet() {
     }
   }
 
-  const goToToday = () => setSelectedDate(formatDateISO(new Date()))
-
-  // Filtered employees for dropdown search
-  const filteredEmployeeOptions = useMemo(() => {
-    const q = employeeSearchQuery.trim().toLowerCase()
-    if (!q) return employeeList
-    return employeeList.filter(
-      (emp) =>
-        emp.name.toLowerCase().includes(q) ||
-        emp.role.toLowerCase().includes(q) ||
-        (emp.designation && emp.designation.toLowerCase().includes(q)) ||
-        (emp.department && emp.department.toLowerCase().includes(q)),
-    )
-  }, [employeeList, employeeSearchQuery])
-
-  // Grouped options for employee select
-  const groupedEmployees = useMemo(() => {
-    const groups = {
-      EMPLOYEE: [],
-      TL: [],
-      HR: [],
-      CEO: [],
-    }
-    filteredEmployeeOptions.forEach((emp) => {
-      const roleKey = String(emp.role || 'EMPLOYEE').toUpperCase()
-      if (groups[roleKey]) {
-        groups[roleKey].push(emp)
-      } else {
-        groups.EMPLOYEE.push(emp)
-      }
-    })
-    return groups
-  }, [filteredEmployeeOptions])
-
-  const handleSelectEmployee = (emp) => {
-    setSelectedEmployee(emp)
-    setIsEmployeeDropdownOpen(false)
-    setEmployeeSearchQuery('')
+  const goToToday = () => {
+    setSelectedDate(serverToday)
   }
 
   const { dayName: currentDayName, dayNum: currentDayNum } = getDayHeaderDetails(selectedDate)
+  const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate])
 
   return (
     <DashboardLayout>
@@ -600,501 +649,649 @@ export default function Timesheet() {
           <div>
             <h1 className="text-[28px] md:text-[32px] font-black text-[#111827] tracking-tight">Timesheet</h1>
             <p className="text-[15px] md:text-[16px] text-[#5f6679] mt-1">
-              Log and manage project hours worked during a selected period.
+              {isCEO
+                ? 'Record executive leadership hours and oversee organizational deliverables.'
+                : isHR
+                ? 'Log operational HR hours and view verified timesheet records.'
+                : 'Log verified project effort against assigned tasks.'}
             </p>
           </div>
 
-          {isCEO && (
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setCeoMode((m) => (m === 'inspector' ? 'personal' : 'inspector'))}
-                className="hidden lg:inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 transition"
-              >
-                <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
-                {ceoMode === 'inspector' ? 'Switch to My Timesheet' : 'Employee Timesheets'}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* ============================================================== */}
-        {/* CEO VIEW: Search Employee Card (Image 2 Figma) */}
-        {/* ============================================================== */}
-        {isCEO && ceoMode === 'inspector' && (
-          <div className="rounded-[20px] border border-[#e5e7eb] bg-white p-6 shadow-sm">
-            <h2 className="mb-4 text-[18px] font-bold text-[#111827]">Search Employee</h2>
-            
-            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-              {/* Employee Name Selector */}
-              <div className="relative" ref={dropdownRef}>
-                <label className="block text-[13px] font-medium text-[#4b5563] mb-2">
-                  Employee Name
-                </label>
-
-                {/* Combobox Button */}
-                <button
-                  type="button"
-                  onClick={() => setIsEmployeeDropdownOpen((prev) => !prev)}
-                  className="flex h-[46px] w-full items-center justify-between rounded-xl border border-[#d1d5db] bg-white px-4 text-left text-[14px] text-[#111827] shadow-sm outline-none transition focus:border-[#2563eb] focus:ring-2 focus:ring-[#2563eb]/10 hover:border-slate-400"
-                >
-                  <div className="flex items-center gap-2.5 truncate">
-                    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-slate-700">
-                      {selectedEmployee?.name?.charAt(0) || 'E'}
-                    </div>
-                    <span className="font-medium text-[#111827] truncate">
-                      {selectedEmployee ? selectedEmployee.name : 'Search Employee By name'}
-                    </span>
-                    {selectedEmployee?.role && (
-                      <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                        selectedEmployee.role === 'TL'
-                          ? 'bg-amber-100 text-amber-800'
-                          : selectedEmployee.role === 'HR'
-                          ? 'bg-purple-100 text-purple-800'
-                          : selectedEmployee.role === 'CEO'
-                          ? 'bg-rose-100 text-rose-800'
-                          : 'bg-emerald-100 text-emerald-800'
-                      }`}>
-                        {selectedEmployee.role === 'TL' ? 'TL / PM' : selectedEmployee.role}
-                      </span>
-                    )}
-                  </div>
-                  <ChevronDown className={`h-4 w-4 text-slate-400 transition-transform ${isEmployeeDropdownOpen ? 'rotate-180' : ''}`} />
-                </button>
-
-                {/* Dropdown Menu */}
-                {isEmployeeDropdownOpen && (
-                  <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-full rounded-2xl border border-slate-200 bg-white p-3 shadow-xl">
-                    {/* Search Input inside Dropdown */}
-                    <div className="relative mb-2">
-                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="text"
-                        autoFocus
-                        value={employeeSearchQuery}
-                        onChange={(e) => setEmployeeSearchQuery(e.target.value)}
-                        placeholder="Search by name, role (Employee, TL, HR)..."
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-[#2563eb] focus:bg-white"
-                      />
-                    </div>
-
-                    <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
-                      {/* TL / PM Group */}
-                      {groupedEmployees.TL.length > 0 && (
-                        <div>
-                          <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-amber-700">
-                            Team Leaders & Project Managers
-                          </div>
-                          {groupedEmployees.TL.map((emp) => (
-                            <button
-                              key={emp.id}
-                              type="button"
-                              onClick={() => handleSelectEmployee(emp)}
-                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                                selectedEmployee?.id === emp.id
-                                  ? 'bg-amber-50 text-amber-900 font-semibold'
-                                  : 'text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <div>
-                                <p className="font-medium text-slate-900">{emp.name}</p>
-                                <p className="text-[11px] text-slate-500">{emp.designation || 'Team Leader'}</p>
-                              </div>
-                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
-                                TL
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* HR Group */}
-                      {groupedEmployees.HR.length > 0 && (
-                        <div>
-                          <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-purple-700">
-                            Human Resources
-                          </div>
-                          {groupedEmployees.HR.map((emp) => (
-                            <button
-                              key={emp.id}
-                              type="button"
-                              onClick={() => handleSelectEmployee(emp)}
-                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                                selectedEmployee?.id === emp.id
-                                  ? 'bg-purple-50 text-purple-900 font-semibold'
-                                  : 'text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <div>
-                                <p className="font-medium text-slate-900">{emp.name}</p>
-                                <p className="text-[11px] text-slate-500">{emp.designation || 'HR Specialist'}</p>
-                              </div>
-                              <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-800">
-                                HR
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* Employee Group */}
-                      {groupedEmployees.EMPLOYEE.length > 0 && (
-                        <div>
-                          <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-                            Employees
-                          </div>
-                          {groupedEmployees.EMPLOYEE.map((emp) => (
-                            <button
-                              key={emp.id}
-                              type="button"
-                              onClick={() => handleSelectEmployee(emp)}
-                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                                selectedEmployee?.id === emp.id
-                                  ? 'bg-emerald-50 text-emerald-900 font-semibold'
-                                  : 'text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <div>
-                                <p className="font-medium text-slate-900">{emp.name}</p>
-                                <p className="text-[11px] text-slate-500">{emp.designation || 'Developer'}</p>
-                              </div>
-                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                                EMPLOYEE
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {/* CEO Group */}
-                      {groupedEmployees.CEO.length > 0 && (
-                        <div>
-                          <div className="px-2 py-1 text-[11px] font-bold uppercase tracking-wider text-rose-700">
-                            Executive
-                          </div>
-                          {groupedEmployees.CEO.map((emp) => (
-                            <button
-                              key={emp.id}
-                              type="button"
-                              onClick={() => handleSelectEmployee(emp)}
-                              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                                selectedEmployee?.id === emp.id
-                                  ? 'bg-rose-50 text-rose-900 font-semibold'
-                                  : 'text-slate-700 hover:bg-slate-50'
-                              }`}
-                            >
-                              <div>
-                                <p className="font-medium text-slate-900">{emp.name}</p>
-                                <p className="text-[11px] text-slate-500">{emp.designation || 'CEO'}</p>
-                              </div>
-                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800">
-                                CEO
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {filteredEmployeeOptions.length === 0 && (
-                        <div className="py-6 text-center text-xs text-slate-400">
-                          No matching employees found.
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Date Selector */}
-              <div>
-                <label className="block text-[13px] font-medium text-[#4b5563] mb-2">
-                  Date
-                </label>
-                <DatePicker
-                  value={selectedDate}
-                  onChange={setSelectedDate}
-                  placeholder="DD/MM/YYYY"
-                  className="h-[46px] w-full rounded-xl border border-[#d1d5db] px-4 text-[14px] text-[#111827] shadow-sm hover:border-slate-400 focus:border-[#2563eb]"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ============================================================== */}
-        {/* NON-CEO (OR CEO PERSONAL MODE): Add Entry Form */}
-        {/* ============================================================== */}
-        {(!isCEO || ceoMode === 'personal') && (
-          <div className="rounded-[18px] border border-[#e5e7eb] bg-white p-6 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-[18px] font-bold text-[#111827]">
-                {isCEO ? 'Add My Personal Entry' : 'Add Entry'}
-              </h2>
-              {isCEO && (
-                <button
-                  type="button"
-                  onClick={() => setCeoMode('inspector')}
-                  className="text-xs font-semibold text-[#2563eb] hover:underline"
-                >
-                  ← Back to Employee Inspector
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-5">
-              <div>
-                <label className="block text-[13px] font-semibold text-[#6b7280] mb-2">Date</label>
-                <DatePicker value={formDate} onChange={setFormDate} className="w-full rounded-[10px] border border-[#e5e7eb] px-3 py-2" />
-              </div>
-
-              {/* Dynamic Project Dropdown */}
-              <div>
-                <label className="block text-[13px] font-semibold text-[#6b7280] mb-2">
-                  Project {isHR && <span className="text-xs font-normal text-[#9ca3af]">(Optional)</span>}
-                </label>
-                <select
-                  value={formProject}
-                  onChange={handleProjectChange}
-                  className="w-full rounded-[10px] border border-[#e5e7eb] px-3 py-2 text-[14px] text-[#111827] focus:border-[#2563eb] focus:outline-none"
-                >
-                  <option value="">{isHR ? 'Select Project (Optional)' : 'Select Project'}</option>
-                  {userProjects.map((p) => {
-                    const pName = p.title || p.name
-                    return (
-                      <option key={p.id || pName} value={pName}>
-                        {pName}
-                      </option>
-                    )
-                  })}
-                </select>
-              </div>
-
-              {/* Dynamic Task Dropdown with Break & Assigned Tasks */}
-              <div>
-                <label className="block text-[13px] font-semibold text-[#6b7280] mb-2">
-                  Task {isHR && <span className="text-xs font-normal text-[#9ca3af]">(Optional)</span>}
-                </label>
-                <select
-                  value={formTask}
-                  onChange={handleTaskChange}
-                  className="w-full rounded-[10px] border border-[#e5e7eb] px-3 py-2 text-[14px] text-[#111827] focus:border-[#2563eb] focus:outline-none"
-                >
-                  <option value="">{isHR ? 'Select Task (Optional)' : 'Select Task'}</option>
-
-                  {formProject ? (
-                    availableProjectTasks.map((taskName, idx) => (
-                      <option key={`${taskName}-${idx}`} value={taskName}>
-                        {taskName}
-                      </option>
-                    ))
-                  ) : (
-                    allUserAssignedTasks.map((item, idx) => (
-                      <option key={`${item.projectName}-${item.taskName}-${idx}`} value={item.taskName}>
-                        {item.taskName} ({item.projectName})
-                      </option>
-                    ))
-                  )}
-
-                  {isHR && (
-                    <optgroup label="HR Activities">
-                      <option value="Recruitment & Interviews">Recruitment & Interviews</option>
-                      <option value="Employee Onboarding / Offboarding">Employee Onboarding / Offboarding</option>
-                      <option value="Payroll & Attendance Admin">Payroll & Attendance Admin</option>
-                      <option value="Employee Relations & Grievances">Employee Relations & Grievances</option>
-                      <option value="Policy & Compliance">Policy & Compliance</option>
-                      <option value="General Administration">General Administration</option>
-                    </optgroup>
-                  )}
-                </select>
-              </div>
-
-              <div className="md:col-span-2 grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-[13px] font-semibold text-[#6b7280] mb-2">Hours</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={formHours}
-                    onChange={(e) => setFormHours(e.target.value)}
-                    placeholder="0"
-                    className="w-full rounded-[10px] border border-[#e5e7eb] px-3 py-2 text-[14px]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[13px] font-semibold text-[#6b7280] mb-2">Minutes</label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="59"
-                    value={formMinutes}
-                    onChange={(e) => setFormMinutes(e.target.value)}
-                    placeholder="0"
-                    className="w-full rounded-[10px] border border-[#e5e7eb] px-3 py-2 text-[14px]"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <label className="block text-[13px] font-semibold text-[#6b7280] mb-2">Description</label>
-              <input
-                value={formDescription}
-                onChange={(e) => setFormDescription(e.target.value)}
-                placeholder="Enter Description"
-                className="w-full rounded-[10px] border border-[#e5e7eb] px-3 py-2 text-[14px]"
-              />
-            </div>
-
-            <div className="mt-4 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={handleReset}
-                className="rounded-full bg-[#fee2e2] px-4 py-2 text-[#dc2626] font-semibold hover:bg-[#fecaca] transition"
-              >
-                Reset
-              </button>
-              <button
-                type="button"
-                onClick={handleSave}
-                className="rounded-full bg-[#10b981] px-5 py-2 text-white font-semibold hover:bg-[#059669] shadow-sm transition"
-              >
-                Save Entry
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* ============================================================== */}
-        {/* SCHEDULE / TIMELINE CARD (Image 2 Figma) */}
-        {/* ============================================================== */}
-        <div className="rounded-[24px] border border-[#eef2f7] bg-white p-4 shadow-[0_10px_40px_rgba(15,23,42,0.04)] sm:p-6">
-          {/* Centered Day / Week Toggle (Figma Image 2) */}
-          <div className="flex flex-col items-center justify-center mb-6">
-            <div className="inline-flex items-center rounded-full bg-[#f1f5f9] p-1 border border-slate-200/60 shadow-inner">
+          {/* Quick Date Switcher & View Toggle */}
+          <div className="flex items-center gap-3">
+            <div className="flex rounded-xl bg-slate-100 p-1 border border-slate-200">
               <button
                 type="button"
                 onClick={() => setView('day')}
-                className={`rounded-full px-7 py-1.5 text-sm font-semibold transition ${
-                  view === 'day'
-                    ? 'bg-white text-[#111827] shadow-sm'
-                    : 'text-[#64748b] hover:text-[#111827]'
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  view === 'day' ? 'bg-white text-[#2563eb] shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Day
+                Day View
               </button>
               <button
                 type="button"
                 onClick={() => setView('week')}
-                className={`rounded-full px-7 py-1.5 text-sm font-semibold transition ${
-                  view === 'week'
-                    ? 'bg-white text-[#111827] shadow-sm'
-                    : 'text-[#64748b] hover:text-[#111827]'
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  view === 'week' ? 'bg-white text-[#2563eb] shadow-sm' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Week
+                Week View
               </button>
+              <button
+                type="button"
+                onClick={() => setView('discrepancies')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                  view === 'discrepancies' ? 'bg-white text-[#2563eb] shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Discrepancies
+              </button>
+              {(isTL || isCEO) && (
+                <button
+                  type="button"
+                  onClick={() => setView('approvals')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    view === 'approvals' ? 'bg-white text-[#2563eb] shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Approvals Queue</span>
+                  {approvalQueue.length > 0 && (
+                    <span className="rounded-full bg-blue-600 px-1.5 py-0.2 text-[10px] font-black text-white">
+                      {approvalQueue.length}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
-
-            {/* Sub-label for navigation */}
-            <div className="mt-3 flex items-center gap-3 text-xs text-slate-500">
-              <button
-                type="button"
-                onClick={() => moveDate(-1)}
-                className="rounded-md border border-slate-200 px-2 py-0.5 hover:bg-slate-100"
-              >
-                ‹ Prev
-              </button>
-              <span className="font-semibold text-slate-700">
-                {view === 'day' ? formatDayLabel(selectedDate) : `Week of ${formatDayLabel(weekDates[0])}`}
-              </span>
-              <button
-                type="button"
-                onClick={() => moveDate(1)}
-                className="rounded-md border border-slate-200 px-2 py-0.5 hover:bg-slate-100"
-              >
-                Next ›
-              </button>
-              <button
-                type="button"
-                onClick={goToToday}
-                className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-600 hover:bg-slate-200"
-              >
-                Today
-              </button>
-            </div>
-          </div>
-
-          {/* Schedule Body */}
-          <div className="mt-4">
-            {view === 'day' ? (
-              <DayCalendar
-                entries={scheduledDayEntries}
-                dayName={currentDayName}
-                dayNum={currentDayNum}
-                isCEO={isCEO}
-                selectedEmployee={selectedEmployee}
-                onDeleteEntry={handleDeleteEntry}
-              />
-            ) : (
-              <WeekCalendar
-                weekDates={weekDates}
-                entriesByDate={entriesByDate}
-                selectedDate={selectedDate}
-                onDeleteEntry={handleDeleteEntry}
-              />
-            )}
           </div>
         </div>
+
+        {/* Global Submission Feedback Banner */}
+        {submissionFeedback && (
+          <div
+            className={`flex items-center gap-2 rounded-xl border p-4 text-xs font-semibold shadow-sm ${
+              submissionFeedback.type === 'error'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            {submissionFeedback.type === 'error' ? (
+              <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            )}
+            <span>{submissionFeedback.message}</span>
+          </div>
+        )}
+
+        {/* Informational Budget Warning Banner (TS-D-51, TS-D-90) */}
+        {view === 'day' && !isCEO && dayViewData?.budget && (
+          dayViewData.budget.warnings?.includes('over_budget') ||
+          dayViewData.budget.budget_status === 'over_budget' ||
+          (dayViewData.budget.budget_minutes && dayViewData.total_minutes > dayViewData.budget.budget_minutes) ||
+          dayViewData.budget.difference_minutes < 0
+        ) && (
+          <div className="flex items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-900 shadow-sm">
+            <AlertCircle className="h-5 w-5 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-bold text-amber-950">Informational Notice: Over Budget</p>
+              <p className="mt-0.5 text-amber-800">
+                Logged timesheet hours ({formatMinutes(dayViewData.total_minutes)}) exceed your attendance productive-hours budget ({formatMinutes(dayViewData.budget.budget_minutes || dayViewData.budget.productive_budget_minutes || 0)}). Informational notice only — submission is not blocked.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {view === 'day' && !isCEO && dayViewData?.budget && (
+          dayViewData.budget.warnings?.includes('open_attendance') ||
+          dayViewData.budget.budget_status === 'open_attendance'
+        ) && (
+          <div className="flex items-center gap-3 rounded-2xl border border-sky-300 bg-sky-50 p-4 text-xs font-medium text-sky-900 shadow-sm">
+            <Clock className="h-5 w-5 shrink-0 text-sky-600" />
+            <div>
+              <p className="font-bold text-sky-950">Notice: Attendance Shift Open</p>
+              <p className="mt-0.5 text-sky-800">
+                You are currently checked in. Productive hours comparison will be computed once you check out.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {view === 'day' && !isCEO && dayViewData?.budget && !(
+          dayViewData.budget.warnings?.includes('open_attendance') ||
+          dayViewData.budget.budget_status === 'open_attendance'
+        ) && (
+          dayViewData.budget.warnings?.includes('missing_attendance') ||
+          dayViewData.budget.budget_status === 'missing_attendance' ||
+          (dayViewData.budget.budget_minutes === null && dayViewData.total_minutes > 0)
+        ) && (
+          <div className="flex items-center gap-3 rounded-2xl border border-sky-300 bg-sky-50 p-4 text-xs font-medium text-sky-900 shadow-sm">
+            <AlertCircle className="h-5 w-5 shrink-0 text-sky-600" />
+            <div>
+              <p className="font-bold text-sky-950">Notice: Missing Attendance</p>
+              <p className="mt-0.5 text-sky-800">
+                No attendance shift is recorded for this date. Productive hours comparison cannot be computed.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Own Submission Status Banners (G-1, TS-D-49) */}
+        {view === 'day' && currentSubmission?.status === 'SUBMITTED' && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50/80 p-4 text-xs font-semibold text-blue-900 shadow-sm">
+            <div className="flex items-center gap-3">
+              <Clock className="h-5 w-5 shrink-0 text-blue-600" />
+              <div>
+                <p className="font-bold text-blue-950">
+                  Timesheet Submitted (v{currentSubmission.version || 1}) — Pending TL Review
+                </p>
+                <p className="mt-0.5 text-blue-800 font-normal">
+                  Submitted for reporting TL verification. Work sessions on this date are locked.
+                </p>
+              </div>
+            </div>
+            <span className="rounded-xl bg-blue-600 px-3 py-1 text-xs font-bold text-white shadow-xs">
+              SUBMITTED
+            </span>
+          </div>
+        )}
+
+        {view === 'day' && currentSubmission?.status === 'APPROVED' && hasPendingCorrection && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-purple-200 bg-purple-50/80 p-4 text-xs font-semibold text-purple-900 shadow-sm">
+            <div className="flex items-center gap-3">
+              <Clock className="h-5 w-5 shrink-0 text-purple-600" />
+              <div>
+                <p className="font-bold text-purple-950">
+                  Timesheet Correction Pending TL Review (v{currentSubmission.version || 1})
+                </p>
+                {currentCorrection.reason && (
+                  <p className="mt-0.5 text-purple-800 font-normal">
+                    Correction Reason: &ldquo;{currentCorrection.reason}&rdquo;
+                  </p>
+                )}
+                <p className="mt-0.5 text-purple-700 font-normal">
+                  A post-approval correction request is under review by your reporting TL. Work sessions remain locked.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              {!isCEO && !isHR && (
+                <button
+                  type="button"
+                  disabled
+                  title="A correction request is already pending review"
+                  className="cursor-not-allowed rounded-xl border border-purple-200 bg-purple-100 px-3 py-1.5 text-xs font-bold text-purple-400 opacity-70 shadow-xs"
+                >
+                  Correction Pending
+                </button>
+              )}
+              <span className="rounded-xl bg-purple-600 px-3 py-1 text-xs font-bold text-white shadow-xs">
+                CORRECTION PENDING
+              </span>
+            </div>
+          </div>
+        )}
+
+        {view === 'day' && currentSubmission?.status === 'APPROVED' && hasRejectedCorrection && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50/80 p-4 text-xs font-semibold text-red-900 shadow-sm">
+            <div className="flex items-center gap-3">
+              <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
+              <div>
+                <p className="font-bold text-red-950">
+                  Correction Request Rejected by TL (v{currentSubmission.version || 1})
+                </p>
+                <p className="mt-0.5 text-red-800 font-normal">
+                  Reason from TL: <strong className="font-bold text-red-950">{currentCorrection.rejection_reason || currentCorrection.decision_reason || currentCorrection.tl_comment || currentCorrection.comments || 'Revisions required.'}</strong>
+                </p>
+                <p className="mt-0.5 text-red-700 font-normal">
+                  Your timesheet remains approved at v{currentSubmission.version || 1}. You can submit a revised correction request.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              {!isCEO && !isHR && (
+                <button
+                  type="button"
+                  onClick={() => setIsCorrectionModalOpen(true)}
+                  className="rounded-xl border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-900 hover:bg-red-100 transition shadow-xs"
+                >
+                  Re-request Correction
+                </button>
+              )}
+              <span className="rounded-xl bg-red-600 px-3 py-1 text-xs font-bold text-white shadow-xs">
+                CORRECTION REJECTED
+              </span>
+            </div>
+          </div>
+        )}
+
+        {view === 'day' && currentSubmission?.status === 'APPROVED' && !hasPendingCorrection && !hasRejectedCorrection && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 text-xs font-semibold text-emerald-900 shadow-sm">
+            <div className="flex items-center gap-3">
+              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+              <div>
+                <p className="font-bold text-emerald-950">
+                  Timesheet Approved (v{currentSubmission.version || 1})
+                </p>
+                <p className="mt-0.5 text-emerald-800 font-normal">
+                  This timesheet day is finalized, audited, and locked.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              {!isCEO && !isHR && (
+                <button
+                  type="button"
+                  onClick={() => setIsCorrectionModalOpen(true)}
+                  className="rounded-xl border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 transition shadow-xs"
+                >
+                  Request Correction
+                </button>
+              )}
+              <span className="rounded-xl bg-emerald-600 px-3 py-1 text-xs font-bold text-white shadow-xs">
+                APPROVED
+              </span>
+            </div>
+          </div>
+        )}
+
+        {view === 'day' && currentSubmission?.status === 'REJECTED' && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50/80 p-4 text-xs font-semibold text-red-900 shadow-sm">
+            <div className="flex items-center gap-3">
+              <AlertCircle className="h-5 w-5 shrink-0 text-red-600" />
+              <div>
+                <p className="font-bold text-red-950">
+                  Timesheet Rejected (v{currentSubmission.version || 1})
+                </p>
+                <p className="mt-0.5 text-red-800 font-normal">
+                  Reason from TL: <strong className="font-bold text-red-950">{currentSubmission.rejection_reason || 'Revisions required.'}</strong>
+                </p>
+                <p className="mt-0.5 text-red-700 font-normal">
+                  You can edit your work sessions below and submit a revised timesheet.
+                </p>
+              </div>
+            </div>
+            <span className="rounded-xl bg-red-600 px-3 py-1 text-xs font-bold text-white shadow-xs">
+              REJECTED
+            </span>
+          </div>
+        )}
+
+        {/* Session Logging Form (Day View Only) */}
+        {view === 'day' && (
+          <div className="rounded-[20px] border border-[#e5e7eb] bg-white p-6 shadow-sm">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h2 className="text-[18px] font-bold text-[#111827]">
+                  {isCEO ? 'Log Executive Governance Session' : 'Log Work Session'}
+                </h2>
+                <p className="text-xs text-[#6b7280] mt-0.5">
+                  {isCEO
+                    ? 'Record executive leadership hours (counted only in your personal weekly total)'
+                    : isHR
+                    ? 'Log operational HR time (Human Resources / General Task by default)'
+                    : 'Capture exact start and end times for assigned project deliverables'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {isCEO && (
+                  <span className="rounded-full bg-purple-100 px-3 py-1 text-xs font-bold text-purple-800">
+                    Executive Governance
+                  </span>
+                )}
+
+                {canSubmitTimesheet && (
+                  <div>
+                    {isDayLocked ? (
+                      <span className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-500">
+                        <Lock className="h-3.5 w-3.5 text-slate-400" />
+                        Day Locked ({currentSubmission?.status})
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleSubmitDay}
+                        disabled={isSubmittingDay || (dayViewData?.total_minutes || 0) <= 0}
+                        className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 transition"
+                      >
+                        {isSubmittingDay ? (
+                          <>
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            Submitting...
+                          </>
+                        ) : (
+                          <>
+                            <Send className="h-3.5 w-3.5" />
+                            Submit Day&apos;s Timesheet
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {formError && (
+              <div className="mb-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700">
+                <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            {formSuccess && (
+              <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-700">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>{formSuccess}</span>
+              </div>
+            )}
+
+            {isDayLocked ? (
+              <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs font-medium text-slate-600">
+                <Lock className="h-4 w-4 text-slate-500 shrink-0" />
+                <span>
+                  This timesheet day is {currentSubmission?.status === 'APPROVED' ? 'approved and audited' : 'submitted and under TL review'}. Work sessions cannot be modified or added while locked (TS-D-49).
+                </span>
+              </div>
+            ) : (
+              <form onSubmit={handleSaveSession}>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-6">
+              {/* Date Picker */}
+              <div className="md:col-span-1">
+                <label className="block text-[13px] font-semibold text-[#374151] mb-1.5">Date</label>
+                <DatePicker
+                  value={selectedDate}
+                  onChange={(d) => setSelectedDate(d)}
+                  maxDate={serverToday}
+                  className="w-full rounded-xl border border-[#d1d5db] px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              {/* Project Dropdown */}
+              {!isCEO && (
+                <div className="md:col-span-1">
+                  <label className="block text-[13px] font-semibold text-[#374151] mb-1.5">
+                    Project {isHR && <span className="text-xs font-normal text-slate-400">(Optional)</span>}
+                  </label>
+                  <select
+                    value={selectedProjectId}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setSelectedProjectId(val)
+                      setSelectedTaskId('')
+                      setAvailableTasks([])
+                    }}
+                    disabled={isLoadingProjects || userProjects.length === 0}
+                    className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-slate-50"
+                  >
+                    {userProjects.length === 0 ? (
+                      <option value="">No assigned projects</option>
+                    ) : (
+                      <>
+                        <option value="">{isHR ? 'Human Resources (Default)' : 'Select Project'}</option>
+                        {userProjects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name || p.title}
+                          </option>
+                        ))}
+                      </>
+                    )}
+                  </select>
+                  {userProjects.length === 0 && !isHR && (
+                    <p className="mt-1 text-[11px] text-amber-700">Contact PM or TL to be added to a project roster.</p>
+                  )}
+                </div>
+              )}
+
+              {/* Task Dropdown */}
+              {!isCEO && (
+                <div className="md:col-span-1">
+                  <label className="block text-[13px] font-semibold text-[#374151] mb-1.5">
+                    Task {isHR && <span className="text-xs font-normal text-slate-400">(Optional)</span>}
+                  </label>
+                  <select
+                    value={selectedTaskId}
+                    onChange={(e) => setSelectedTaskId(e.target.value)}
+                    disabled={!selectedProjectId || isLoadingTasks || availableTasks.length === 0}
+                    className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-slate-50"
+                  >
+                    {!selectedProjectId ? (
+                      <option value="">{isHR ? 'General Task (Default)' : 'Select Project First'}</option>
+                    ) : availableTasks.length === 0 ? (
+                      <option value="">No active tasks assigned to you</option>
+                    ) : (
+                      <>
+                        <option value="">Select Task</option>
+                        {availableTasks.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name || t.title} ({t.status})
+                          </option>
+                        ))}
+                      </>
+                    )}
+                  </select>
+                </div>
+              )}
+
+              {/* Start Time Input */}
+              {/* Start Time Input */}
+              <div className="md:col-span-1">
+                <label htmlFor="timesheet-start-time" className="block text-[13px] font-semibold text-[#374151] mb-1.5">
+                  Start Time
+                </label>
+                <input
+                  id="timesheet-start-time"
+                  type="time"
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
+                  className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              {/* End Time Input */}
+              <div className="md:col-span-1">
+                <label htmlFor="timesheet-end-time" className="block text-[13px] font-semibold text-[#374151] mb-1.5">
+                  End Time
+                </label>
+                <input
+                  id="timesheet-end-time"
+                  type="time"
+                  value={endTime}
+                  onChange={(e) => setEndTime(e.target.value)}
+                  className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+
+              {/* Duration Live Calculation */}
+              <div className="md:col-span-1 flex flex-col justify-end">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-center">
+                  <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wider block">Duration</span>
+                  <span className="text-sm font-black text-[#2563eb]">
+                    {liveDurationMinutes > 0 ? formatMinutes(liveDurationMinutes) : '0h 0m'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Description & Action Buttons */}
+            <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex-1">
+                <input
+                  type="text"
+                  value={formDescription}
+                  onChange={(e) => setFormDescription(e.target.value)}
+                  placeholder="Session notes or deliverable summary (optional)..."
+                  className="w-full rounded-xl border border-[#d1d5db] bg-white px-4 py-2 text-sm text-[#111827] placeholder-slate-400 focus:border-[#2563eb] focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleResetForm}
+                  disabled={isSavingSession}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Reset
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingSession || liveDurationMinutes <= 0}
+                  className="rounded-xl bg-[#2563eb] px-6 py-2 text-sm font-bold text-white shadow-sm hover:bg-[#1d4ed8] disabled:opacity-50 flex items-center gap-2"
+                >
+                  {isSavingSession && <RefreshCw className="h-4 w-4 animate-spin" />}
+                  Save Entry
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+      </div>
+    )}
+
+        {/* Calendar / Timeline View / Approvals View / Discrepancies View */}
+        {view === 'approvals' && (isTL || isCEO) ? (
+          <TLApprovalsQueue
+            queue={approvalQueue}
+            isLoading={isLoadingQueue}
+            error={queueError}
+            onApprove={handleApproveSubmission}
+            onReject={handleRejectSubmission}
+            onRefresh={loadApprovalQueue}
+            isDeciding={isDecidingSubmission}
+            decisionError={decisionError}
+            isCEO={isCEO}
+          />
+        ) : view === 'discrepancies' ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+            <DiscrepancyFlagsList date={selectedDate} />
+          </div>
+        ) : view === 'day' ? (
+          <DayCalendarView
+            dateStr={selectedDate}
+            dayName={currentDayName}
+            dayNum={currentDayNum}
+            dayData={dayViewData}
+            isLoading={isLoadingDay}
+            error={dayError}
+            onMoveDate={moveDate}
+            onGoToToday={goToToday}
+            onDeleteSession={isDayLocked ? null : handleDeleteSession}
+            deletingSessionId={deletingSessionId}
+          />
+        ) : (
+          <WeekCalendarView
+            weekDates={weekDates}
+            selectedDate={selectedDate}
+            weeklyData={weeklyData}
+            isLoading={isLoadingWeek}
+            userProjects={userProjects}
+            onMoveDate={moveDate}
+            onGoToToday={goToToday}
+            onSelectDate={(d) => {
+              setSelectedDate(d)
+              setView('day')
+            }}
+          />
+        )}
+
+        {/* Post-Approval Correction Modal (TS-D-93, Screen S6) */}
+        {isCorrectionModalOpen && (
+          <TimesheetCorrectionModal
+            isOpen={isCorrectionModalOpen}
+            date={selectedDate}
+            currentSegments={dayViewData?.segments || []}
+            projects={userProjects}
+            currentUser={currentUser}
+            onClose={() => setIsCorrectionModalOpen(false)}
+            onCorrectionSuccess={handleCorrectionSuccess}
+          />
+        )}
       </div>
     </DashboardLayout>
   )
 }
 
-function computeDayLayoutCards(entries, hourHeight) {
+function computeDayLayoutCards(segments, hourHeight) {
   let lastBottom = 0
   const GAP = 8
   const list = []
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i]
-    const isBreak = entry.task === 'Break' || entry.project === 'Break'
-    const dur = Number(entry.duration) || 1
-    const isShort = dur < 1.0 || isBreak
-    const desiredTop = Math.max(0, (entry.computedStart - TIMELINE_START) * hourHeight + 4)
-    const naturalHeight = dur * hourHeight - GAP
-    const height = isShort ? Math.max(50, naturalHeight) : Math.max(76, naturalHeight)
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    const sessionId = seg.session_id || seg.id || `seg-${i}`
+    const startIso = seg.start_at || seg.start_instant
+    const endIso = seg.end_at || seg.end_instant
+
+    let startHour = 9.0
+    try {
+      const sDate = new Date(startIso)
+      if (!isNaN(sDate.getTime())) {
+        startHour = sDate.getHours() + sDate.getMinutes() / 60
+      }
+    } catch {
+      startHour = 9.0
+    }
+
+    const calculatedMinutes = calculateMinutesFromInstants(startIso, endIso)
+    const cardMinutes = Number(seg.duration_minutes) || calculatedMinutes || 0
+    const durMinutes = cardMinutes || 60
+    const durHours = durMinutes / 60
+    const isShort = durMinutes < 60
+    const hasDesc = Boolean(seg.description || seg.notes || seg.summary)
+
+    const desiredTop = Math.max(0, (startHour - TIMELINE_START) * hourHeight + 4)
+    const naturalHeight = durHours * hourHeight - GAP
+    const minHeight = isShort ? (hasDesc ? 68 : 50) : Math.max(76, naturalHeight)
+    const height = Math.max(minHeight, naturalHeight)
 
     const actualTop = Math.max(desiredTop, lastBottom > 0 ? lastBottom + GAP : 4)
     lastBottom = actualTop + height
 
     list.push({
-      ...entry,
-      isBreak,
-      isShort,
+      ...seg,
+      sessionId,
+      startIso,
+      endIso,
+      startHour,
+      durationMinutes: cardMinutes,
+      description: seg.description || seg.notes || seg.summary || '',
       renderedTop: actualTop,
       renderedHeight: height,
+      isShort,
     })
   }
+
   return list
 }
 
-function DayCalendar({
-  entries,
+function DayCalendarView({
+  dateStr,
   dayName,
   dayNum,
-  isCEO,
-  selectedEmployee,
-  onDeleteEntry,
+  dayData,
+  isLoading,
+  error,
+  onMoveDate,
+  onGoToToday,
+  onDeleteSession,
+  deletingSessionId,
 }) {
   const hourHeight = 76
+  const segments = dayData?.segments
 
   const computedCards = useMemo(() => {
-    return computeDayLayoutCards(entries, hourHeight)
-  }, [entries, hourHeight])
+    return computeDayLayoutCards(segments || [], hourHeight)
+  }, [segments, hourHeight])
 
   const totalPixelHeight = useMemo(() => {
-    const highestCardBottom = computedCards.length > 0
-      ? computedCards[computedCards.length - 1].renderedTop + computedCards[computedCards.length - 1].renderedHeight + 60
-      : TIMELINE_HOURS * hourHeight
+    const highestCardBottom =
+      computedCards.length > 0
+        ? computedCards[computedCards.length - 1].renderedTop +
+          computedCards[computedCards.length - 1].renderedHeight +
+          60
+        : TIMELINE_HOURS * hourHeight
     return Math.max(TIMELINE_HOURS * hourHeight, highestCardBottom)
   }, [computedCards, hourHeight])
 
@@ -1104,30 +1301,65 @@ function DayCalendar({
   }, [totalPixelHeight, hourHeight])
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[#e5e7eb] bg-white">
-      {/* Header Row matching Figma: MON and red date badge */}
-      <div className="grid grid-cols-[88px_minmax(0,1fr)] border-b border-[#e5e7eb] bg-[#fcfcfd]">
-        <div className="flex flex-col items-center justify-center py-2.5 border-r border-[#eef2f7]">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-[#94a3b8]">
-            {dayName}
-          </span>
-          <div className="mt-1 flex h-6 w-6 items-center justify-center rounded-full bg-[#ef4444] text-[11px] font-bold text-white shadow-sm">
-            {dayNum}
+    <div className="overflow-hidden rounded-2xl border border-[#e5e7eb] bg-white shadow-sm">
+      {/* Date Header Bar */}
+      <div className="flex items-center justify-between border-b border-[#e5e7eb] bg-[#f8fafc] px-6 py-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 flex-col items-center justify-center rounded-xl bg-blue-50 border border-blue-200">
+            <span className="text-[10px] font-black uppercase tracking-wider text-blue-700">{dayName}</span>
+            <span className="text-sm font-black text-blue-900 leading-none">{dayNum}</span>
+          </div>
+          <div>
+            <h3 className="text-base font-bold text-[#111827]">
+              {new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-US', {
+                weekday: 'long',
+                month: 'long',
+                day: 'numeric',
+                year: 'numeric',
+              })}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Total Logged: <strong className="text-blue-600">{formatMinutes(dayData?.total_minutes || 0)}</strong>
+            </p>
           </div>
         </div>
-        <div className="flex items-center justify-between px-5 py-2.5 text-xs font-semibold text-[#64748b]">
-          <span>Schedule & Logged Tasks</span>
-          {isCEO && (
-            <span className="text-[11px] font-medium text-slate-400">
-              Showing logs for <strong className="text-slate-700">{selectedEmployee?.name}</strong>
-            </span>
-          )}
+
+        {/* Date Jump Controls */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onMoveDate(-1)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            ← Prev
+          </button>
+          <button
+            type="button"
+            onClick={onGoToToday}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Today
+          </button>
+          <button
+            type="button"
+            onClick={() => onMoveDate(1)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Next →
+          </button>
         </div>
       </div>
 
+      {error && (
+        <div className="p-6 text-center text-xs text-red-600 font-semibold bg-red-50 border-b border-red-200">
+          {error}
+        </div>
+      )}
+
+      {/* Hourly Timeline Grid */}
       <div className="relative">
         <div className="grid grid-cols-[88px_minmax(0,1fr)]">
-          {/* Time axis column starting at 8 AM GMT+1 as in Figma */}
+          {/* Time axis column */}
           <div>
             {rows.map((hour) => (
               <div
@@ -1140,120 +1372,110 @@ function DayCalendar({
             ))}
           </div>
 
-          {/* Grid lines & Task Cards */}
+          {/* Cards Canvas */}
           <div className="relative" style={{ minHeight: `${totalPixelHeight}px` }}>
             {rows.map((hour) => (
-              <div
-                key={hour}
-                className="border-t border-[#f1f5f9]"
-                style={{ height: hourHeight }}
-              />
+              <div key={hour} className="border-t border-[#f1f5f9]" style={{ height: hourHeight }} />
             ))}
 
             <div className="absolute inset-0 p-1">
               {computedCards.map((card) => {
+                const isGovernance = card.category === 'EXECUTIVE_GOVERNANCE'
+                const isHRVirtual = card.category === 'HR_VIRTUAL'
+
                 return (
                   <div
-                    key={card.id}
+                    key={card.sessionId}
                     style={{
                       top: `${card.renderedTop}px`,
                       height: `${card.renderedHeight}px`,
                       left: '8px',
                       right: '8px',
                     }}
-                    className={`absolute overflow-hidden rounded-xl border-2 transition-all shadow-sm hover:shadow-md ${
-                      card.isBreak
-                        ? 'border-amber-400 bg-amber-50/80'
-                        : 'border-[#10b981] bg-white'
+                    className={`absolute overflow-hidden rounded-xl border-2 transition shadow-sm hover:shadow-md ${
+                      isGovernance
+                        ? 'border-purple-300 bg-purple-50/50'
+                        : isHRVirtual
+                        ? 'border-slate-300 bg-slate-50/80'
+                        : 'border-blue-400 bg-white'
                     }`}
                   >
-                    {card.isShort ? (
-                      <div className="flex h-full items-center justify-between px-4">
+                    <div className="flex h-full flex-col justify-center px-4 py-2">
+                      <div className="flex items-center justify-between gap-3 w-full">
                         <div className="flex items-center gap-3 min-w-0">
-                          <h4 className="text-[14px] font-bold text-[#111827] truncate">
-                            {card.isBreak ? '☕ Break' : (card.project || 'Project')}
+                          {/* Category/Project Badge */}
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold shrink-0 ${
+                              isGovernance
+                                ? 'bg-purple-100 text-purple-800'
+                                : isHRVirtual
+                                ? 'bg-slate-200 text-slate-800'
+                                : 'bg-blue-100 text-blue-800'
+                            }`}
+                          >
+                            {isGovernance
+                              ? 'Executive Governance'
+                              : isHRVirtual
+                              ? 'Human Resources'
+                              : card.project_name || 'Project'}
+                          </span>
+
+                          {/* Task Title */}
+                          <h4 className="text-sm font-bold text-[#111827] truncate">
+                            {isGovernance
+                              ? 'Strategic Governance'
+                              : isHRVirtual
+                              ? 'General Operational Task'
+                              : card.task_name || 'Task'}
                           </h4>
-                          {card.task && card.task !== 'Break' && card.task !== card.project && (
-                            <span className="text-[12px] font-medium text-[#64748b] truncate max-w-[220px]">
-                              · {card.task}
-                            </span>
-                          )}
-                          <span className="text-[11px] font-semibold text-[#10b981] whitespace-nowrap bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                            {formatTimeRange(card.computedStart, card.duration)}
+
+                          {/* Start - End Range */}
+                          <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                            {formatInstantRange(card.startIso, card.endIso)}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                            card.isBreak ? 'bg-amber-100 text-amber-800' : 'bg-emerald-50 text-emerald-700'
-                          }`}>
-                            {Number(card.duration).toFixed(1)} hrs
+
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-0.5 text-xs font-bold text-emerald-800">
+                            {formatMinutes(card.durationMinutes ?? card.duration_minutes ?? calculateMinutesFromInstants(card.startIso, card.endIso))}
                           </span>
-                          {onDeleteEntry && (
+                          {onDeleteSession && (
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                onDeleteEntry(card.id)
-                              }}
-                              className="rounded p-1 text-slate-300 hover:bg-red-50 hover:text-red-500 transition"
-                              title="Delete entry"
+                              onClick={() => onDeleteSession(card.sessionId)}
+                              disabled={deletingSessionId === card.sessionId}
+                              className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 transition"
+                              title="Delete work session"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className="h-4 w-4" />
                             </button>
                           )}
                         </div>
                       </div>
-                    ) : (
-                      <div className="flex h-full flex-col justify-between p-3.5">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <h4 className="text-[15px] font-bold text-[#111827] truncate leading-tight">
-                              {card.project || 'Project'}
-                            </h4>
-                            <p className="text-[12px] font-normal text-[#64748b] truncate mt-0.5">
-                              {card.task || card.description || 'Task details'}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="shrink-0 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                              {Number(card.duration).toFixed(1)} hrs
-                            </span>
-                            {onDeleteEntry && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onDeleteEntry(card.id)
-                                }}
-                                className="rounded p-1 text-slate-300 hover:bg-red-50 hover:text-red-500 transition"
-                                title="Delete entry"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        <p className="text-[11px] font-semibold text-[#10b981] mt-1">
-                          {formatTimeRange(card.computedStart, card.duration)}
+
+                      {/* Session Description / Note if present */}
+                      {card.description && (
+                        <p
+                          className="mt-1.5 text-xs text-slate-600 line-clamp-2 italic"
+                          title={card.description}
+                        >
+                          &ldquo;{card.description}&rdquo;
                         </p>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 )
               })}
 
-              {computedCards.length === 0 && (
-                <div className="flex h-full min-h-[300px] flex-col items-center justify-center text-center p-6">
+              {/* Clean Slate Empty State (D-19) */}
+              {!isLoading && computedCards.length === 0 && (
+                <div className="flex h-full min-h-[320px] flex-col items-center justify-center text-center p-8">
                   <div className="flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 text-slate-400 mb-3">
                     <Clock className="h-6 w-6" />
                   </div>
-                  <p className="text-sm font-semibold text-[#111827]">
-                    No timesheet entries recorded for this day
-                  </p>
+                  <p className="text-sm font-bold text-[#111827]">No logged tasks for this date.</p>
                   <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                    {isCEO
-                      ? `No timesheet logged for ${selectedEmployee?.name || 'this employee'} on this date.`
-                      : 'You haven’t logged any timesheet entries for this date.'}
+                    Use the form above to record project hours worked.
                   </p>
                 </div>
               )}
@@ -1265,201 +1487,156 @@ function DayCalendar({
   )
 }
 
-function computeWeekDaysLayout(weekDates, entriesByDate, hourHeight) {
-  const result = {}
-  let maxDayBottom = hourHeight * 8
-
-  for (let w = 0; w < weekDates.length; w += 1) {
-    const d = weekDates[w]
-    const dayEntries = entriesByDate[d] || []
-    let lastBottom = 0
-    const GAP = 6
-    const cards = []
-
-    for (let i = 0; i < dayEntries.length; i += 1) {
-      const entry = dayEntries[i]
-      const isBreak = entry.task === 'Break' || entry.project === 'Break'
-      const dur = Number(entry.duration) || 1
-      const isShort = dur < 1.0 || isBreak
-      const desiredTop = Math.max(0, (entry.computedStart - TIMELINE_START) * hourHeight + 4)
-      const naturalHeight = dur * hourHeight - GAP
-      // Minimum heights ensure text (including Break Time and hours) is completely visible without clipping
-      const height = isShort ? Math.max(52, naturalHeight) : Math.max(72, naturalHeight)
-
-      const actualTop = Math.max(desiredTop, lastBottom > 0 ? lastBottom + GAP : 4)
-      lastBottom = actualTop + height
-
-      cards.push({
-        ...entry,
-        isBreak,
-        isShort,
-        renderedTop: actualTop,
-        renderedHeight: height,
-      })
-    }
-
-    result[d] = cards
-    if (lastBottom > maxDayBottom) {
-      maxDayBottom = lastBottom
-    }
-  }
-
-  return { entriesMap: result, containerHeight: maxDayBottom + 60 }
-}
-
-function WeekCalendar({
+function WeekCalendarView({
   weekDates,
-  entriesByDate,
   selectedDate,
-  onDeleteEntry,
+  weeklyData,
+  isLoading,
+  userProjects = [],
+  onMoveDate,
+  onGoToToday,
+  onSelectDate,
 }) {
   const weekDayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-  const hourHeight = 52
+  const targetMinutes = weeklyData?.target_minutes || 2400 // 40 hours default (TS-D-53)
+  const totalLoggedMinutes = weeklyData?.total_minutes || 0
+  const progressPercent = Math.min(100, Math.round((totalLoggedMinutes / targetMinutes) * 100))
+  const differenceMinutes = weeklyData?.difference_minutes ?? (totalLoggedMinutes - targetMinutes)
+  const governanceMinutes = weeklyData?.governance_minutes || 0
+  const projectMinutes = weeklyData?.project_minutes || {}
 
-  const computedDays = useMemo(() => {
-    return computeWeekDaysLayout(weekDates, entriesByDate, hourHeight)
-  }, [weekDates, entriesByDate, hourHeight])
+  const projectEntries = Object.entries(projectMinutes).map(([projId, mins]) => {
+    const found = userProjects.find((p) => String(p.id) === String(projId))
+    return {
+      id: projId,
+      name: found ? (found.name || found.title) : `Project #${projId}`,
+      minutes: Number(mins) || 0,
+    }
+  })
 
   return (
-    <div className="overflow-x-auto">
-      <div className="min-w-[960px] overflow-hidden rounded-xl border border-[#e5e7eb] bg-white">
-        {/* Header Days */}
-        <div className="grid grid-cols-7 border-b border-[#e5e7eb]">
-          {weekDates.map((d, i) => {
-            const isSelected = d === selectedDate
-            const dateObj = new Date(`${d}T00:00:00`)
-            const dayNum = dateObj.getDate()
+    <div className="space-y-6">
+      {/* Week Header Summary Bar */}
+      <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between rounded-2xl border border-[#e5e7eb] bg-white p-6 shadow-sm">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Weekly Target Progress</span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">
+              Informational (TS-D-53)
+            </span>
+            {isLoading && <span className="text-xs text-blue-600 font-semibold">(Loading...)</span>}
+          </div>
+          <div className="flex items-baseline gap-3 mt-1.5 flex-wrap">
+            <span className="text-3xl font-black text-[#111827]">{formatMinutes(totalLoggedMinutes)}</span>
+            <span className="text-sm font-medium text-slate-500">/ {formatMinutes(targetMinutes)} Target</span>
+            {differenceMinutes >= 0 ? (
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 border border-emerald-200">
+                {differenceMinutes === 0 ? 'On Target (40h)' : `+${formatMinutes(differenceMinutes)} ahead`}
+              </span>
+            ) : (
+              <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800 border border-amber-200">
+                {formatMinutes(Math.abs(differenceMinutes))} remaining
+              </span>
+            )}
+          </div>
+          {/* Visual Progress Bar */}
+          <div className="mt-3 h-2.5 w-64 rounded-full bg-slate-100 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-300 ${
+                progressPercent >= 100 ? 'bg-emerald-500' : 'bg-blue-600'
+              }`}
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        </div>
 
-            return (
-              <div
-                key={d}
-                className={`border-l border-[#e5e7eb] px-3 py-2.5 first:border-l-0 text-center ${
-                  isSelected ? 'bg-emerald-50/50' : 'bg-[#fcfcfd]'
-                }`}
-              >
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#94a3b8]">
-                  {weekDayLabels[i]}
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => onMoveDate(-1)}
+            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+          >
+            ← Prev Week
+          </button>
+          <button
+            type="button"
+            onClick={onGoToToday}
+            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+          >
+            Current Week
+          </button>
+          <button
+            type="button"
+            onClick={() => onMoveDate(1)}
+            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
+          >
+            Next Week →
+          </button>
+        </div>
+      </div>
+
+      {/* Project & Governance Hours Distribution */}
+      {(projectEntries.length > 0 || governanceMinutes > 0) && (
+        <div className="rounded-2xl border border-[#e5e7eb] bg-white p-6 shadow-sm">
+          <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500 mb-4">
+            Hours Breakdown by Deliverable
+          </h3>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
+            {projectEntries.map((pe) => (
+              <div key={pe.id} className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+                <p className="text-xs font-medium text-slate-500 truncate" title={pe.name}>
+                  {pe.name}
                 </p>
-                <div className="flex justify-center mt-1">
-                  <span
-                    className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${
-                      isSelected
-                        ? 'bg-[#ef4444] text-white shadow-sm'
-                        : 'text-[#111827]'
-                    }`}
-                  >
-                    {dayNum}
-                  </span>
+                <div className="mt-1 flex items-baseline justify-between">
+                  <span className="text-xl font-black text-slate-900">{formatMinutes(pe.minutes)}</span>
+                  {totalLoggedMinutes > 0 && (
+                    <span className="text-xs font-semibold text-slate-500">
+                      {Math.round((pe.minutes / totalLoggedMinutes) * 100)}%
+                    </span>
+                  )}
                 </div>
               </div>
-            )
-          })}
-        </div>
-
-        {/* Week Days Schedule Content */}
-        <div className="grid grid-cols-7 relative" style={{ minHeight: `${computedDays.containerHeight}px` }}>
-          {weekDates.map((d) => {
-            const dayEntries = computedDays.entriesMap[d] || []
-            const isSelected = d === selectedDate
-
-            return (
-              <div
-                key={d}
-                className={`relative border-l border-[#e5e7eb] p-1.5 first:border-l-0 ${
-                  isSelected ? 'bg-emerald-50/20' : ''
-                }`}
-              >
-                {dayEntries.map((card) => {
-                  return (
-                    <div
-                      key={card.id}
-                      style={{
-                        top: `${card.renderedTop}px`,
-                        height: `${card.renderedHeight}px`,
-                        left: '4px',
-                        right: '4px',
-                      }}
-                      className={`absolute overflow-hidden rounded-lg border-2 text-[11px] transition shadow-xs ${
-                        card.isBreak
-                          ? 'border-amber-400 bg-amber-50 text-amber-900'
-                          : 'border-[#10b981] bg-white text-slate-800'
-                      }`}
-                    >
-                      {card.isBreak ? (
-                        <div className="flex h-full flex-col justify-between p-1.5">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-bold text-amber-950 text-[11px] truncate flex items-center gap-1">
-                              ☕ Break
-                            </span>
-                            {onDeleteEntry && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onDeleteEntry(card.id)
-                                }}
-                                className="text-amber-400 hover:text-red-500 transition shrink-0 p-0.5"
-                                title="Delete entry"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between text-[9px] font-semibold text-amber-900 mt-1">
-                            <span>{formatTimeRange(card.computedStart, card.duration)}</span>
-                            <span className="rounded bg-amber-200/80 px-1 py-0.2 text-[8px] font-bold">
-                              {Number(card.duration).toFixed(1)}h
-                            </span>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex h-full flex-col justify-between p-1.5">
-                          <div>
-                            <div className="flex items-start justify-between gap-1">
-                              <p className="font-bold text-slate-900 text-[11px] leading-tight truncate" title={card.project}>
-                                {card.project}
-                              </p>
-                              {onDeleteEntry && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    onDeleteEntry(card.id)
-                                  }}
-                                  className="text-slate-300 hover:text-red-500 transition shrink-0 p-0.5"
-                                  title="Delete entry"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              )}
-                            </div>
-                            {card.task && card.task !== card.project && (
-                              <p className="text-[9px] text-slate-500 leading-tight mt-0.5 truncate" title={card.task}>
-                                {card.task}
-                              </p>
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between text-[9px] font-semibold text-[#10b981] mt-1 pt-0.5 border-t border-emerald-50">
-                            <span>{formatTimeRange(card.computedStart, card.duration)}</span>
-                            <span className="text-[8px] font-bold text-emerald-700">
-                              {Number(card.duration).toFixed(1)}h
-                            </span>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-
-                {dayEntries.length === 0 && (
-                  <div className="h-full min-h-[160px] flex items-center justify-center text-[10px] text-slate-300">
-                    No logs
-                  </div>
-                )}
+            ))}
+            {governanceMinutes > 0 && (
+              <div className="rounded-xl border border-purple-200 bg-purple-50/50 p-4">
+                <p className="text-xs font-medium text-purple-700">Executive Governance</p>
+                <div className="mt-1 flex items-baseline justify-between">
+                  <span className="text-xl font-black text-purple-900">{formatMinutes(governanceMinutes)}</span>
+                  {totalLoggedMinutes > 0 && (
+                    <span className="text-xs font-semibold text-purple-700">
+                      {Math.round((governanceMinutes / totalLoggedMinutes) * 100)}%
+                    </span>
+                  )}
+                </div>
               </div>
-            )
-          })}
+            )}
+          </div>
         </div>
+      )}
+
+      {/* Week Days Overview Grid */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-7">
+        {weekDates.map((dateStr, idx) => {
+          const isSelected = dateStr === selectedDate
+          const dateObj = new Date(`${dateStr}T00:00:00`)
+          const dayNum = dateObj.getDate()
+
+          return (
+            <div
+              key={dateStr}
+              onClick={() => onSelectDate(dateStr)}
+              className={`cursor-pointer rounded-2xl border p-4 transition text-center shadow-xs hover:border-blue-400 ${
+                isSelected ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/20' : 'border-[#e5e7eb] bg-white'
+              }`}
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">{weekDayLabels[idx]}</p>
+              <p className="text-lg font-black text-[#111827] mt-1">{dayNum}</p>
+              <div className="mt-3 rounded-lg bg-slate-50 p-2 border border-slate-100 hover:bg-blue-50">
+                <span className="text-xs font-bold text-slate-700 block">Click to View</span>
+              </div>
+            </div>
+          )
+        })}
       </div>
     </div>
   )

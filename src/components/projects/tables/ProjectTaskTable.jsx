@@ -47,8 +47,26 @@ function ProjectTaskTable({
             const openCompletion = task.open_completion_submission && typeof task.open_completion_submission === 'object'
               ? task.open_completion_submission
               : null
-            const canDecideCompletion = openCompletion?.can_decide === true
-            const canReview = Boolean(openCompletion && canDecideCompletion)
+
+            const isDirectApproval =
+              task.status === 'DIRECT_APPROVAL_REQUIRED' || task.status === 'PENDING_CEO_APPROVAL'
+
+            const isPendingReview =
+              task.status === 'PENDING_TL_REVIEW' ||
+              task.status === 'PENDING_PM_APPROVAL' ||
+              isDirectApproval ||
+              Boolean(openCompletion)
+
+            // Review decision eligibility (Assignee self-approval strictly prevented):
+            const canDecideCompletion =
+              !isAssignee &&
+              (isDirectApproval
+                ? isCEO && openCompletion?.can_decide !== false
+                : openCompletion?.can_decide === true ||
+                  (isCEO && isPendingReview) ||
+                  (isPM && task.status === 'PENDING_PM_APPROVAL'))
+
+            const canReview = Boolean(openCompletion && canDecideCompletion && !isAssignee)
             const canDecideTCR = pendingTcr?.can_decide === true
             const canReviewTCR = Boolean(hasPendingTcr && canDecideTCR)
 

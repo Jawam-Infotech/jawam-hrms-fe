@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import {
+  combineDateAndTime,
+  calculateMinutesFromInstants,
+  calculateMinutesFromTimeStrings,
+  formatMinutes,
+  mapTimesheetApiError,
+  DEFAULT_TIMEZONE_OFFSET,
+} from './timesheetUtils.js'
+
+describe('timesheetUtils', () => {
+  it('combines date and time with offset', () => {
+    expect(combineDateAndTime('2026-11-26', '09:30')).toBe(`2026-11-26T09:30:00${DEFAULT_TIMEZONE_OFFSET}`)
+    expect(combineDateAndTime('2026-11-26', '14:45:00')).toBe(`2026-11-26T14:45:00${DEFAULT_TIMEZONE_OFFSET}`)
+    expect(combineDateAndTime(null, '09:30')).toBeNull()
+    expect(combineDateAndTime('2026-11-26', null)).toBeNull()
+  })
+
+  it('calculates duration in minutes between ISO instants', () => {
+    const start = '2026-11-26T09:00:00+05:30'
+    const end = '2026-11-26T11:30:00+05:30'
+    expect(calculateMinutesFromInstants(start, end)).toBe(150)
+    expect(calculateMinutesFromInstants(end, start)).toBe(0) // end before start
+    expect(calculateMinutesFromInstants(null, end)).toBe(0)
+  })
+
+  it('calculates duration in minutes between HH:MM time strings on the same day', () => {
+    expect(calculateMinutesFromTimeStrings('09:00', '11:30')).toBe(150)
+    expect(calculateMinutesFromTimeStrings('14:15', '15:45')).toBe(90)
+    expect(calculateMinutesFromTimeStrings('15:00', '14:00')).toBe(0) // invalid
+    expect(calculateMinutesFromTimeStrings('', '14:00')).toBe(0)
+  })
+
+  it('formats minutes into human readable hours and minutes', () => {
+    expect(formatMinutes(150)).toBe('2h 30m')
+    expect(formatMinutes(60)).toBe('1h 0m')
+    expect(formatMinutes(45)).toBe('0h 45m')
+    expect(formatMinutes(0)).toBe('0h 0m')
+    expect(formatMinutes(-10)).toBe('0h 0m')
+  })
+
+  it('maps timesheet API errors with detail and code', () => {
+    const errWithCode = {
+      response: {
+        data: {
+          detail: 'Cannot log overlapping time',
+          code: 'overlap',
+        },
+      },
+    }
+    const res = mapTimesheetApiError(errWithCode)
+    expect(res.message).toBe('Cannot log overlapping time')
+    expect(res.code).toBe('overlap')
+  })
+
+  it('maps DRF field-level errors', () => {
+    const drfError = {
+      response: {
+        data: {
+          project_id: ['This field is required.'],
+          task_id: ['This field is required.'],
+        },
+      },
+    }
+    const res = mapTimesheetApiError(drfError)
+    expect(res.fieldErrors.project_id).toBe('This field is required.')
+    expect(res.fieldErrors.task_id).toBe('This field is required.')
+    expect(res.message).toContain('project_id')
+  })
+})

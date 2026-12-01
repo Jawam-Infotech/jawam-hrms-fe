@@ -1770,6 +1770,7 @@ function ProjectDetails() {
         task={activeApprovalTask}
         projectId={projectId}
         currentUser={currentUser}
+        isPM={isCurrentPM}
         isSolo={isSolo}
         onApprove={handleApproveTask}
         onReject={handleRejectTask}
@@ -1849,6 +1850,7 @@ function ProjectDetails() {
         isOpen={Boolean(activeDetailTask)}
         onClose={() => setActiveDetailTask(null)}
         task={activeDetailTask}
+        projectId={projectId}
         onOpenUpdateModal={(t) => {
           setActiveDetailTask(null)
           setActiveUpdateTask(t)

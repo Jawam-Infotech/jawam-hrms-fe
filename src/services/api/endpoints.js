@@ -290,6 +290,65 @@ export const PROJECT_REQUEST_ENDPOINTS = {
   resubmit: (id) => `project-requests/${id}/resubmit/`,
 }
 
+export const TIMESHEET_ENDPOINTS = {
+  // Timezone & Date
+  currentDate: 'company-timezone/current-date/',
+  timezoneSchedule: 'company-timezone/schedule/',
+
+  // Sessions CRUD
+  sessions: 'timesheet/sessions/',
+  sessionById: (id) => `timesheet/sessions/${id}/`,
+
+  // Day View & Segments
+  day: 'timesheet/day/',
+
+  // Submissions & Approvals
+  submissions: 'timesheet/submissions/',
+  approvalQueue: 'timesheet/approvals/queue/',
+  submissionDecision: (id) => `timesheet/submissions/${id}/decision/`,
+
+  // Weekly Summary
+  week: 'timesheet/week/',
+
+  // Corrections, Discrepancies & Reconciliation
+  corrections: 'timesheet/corrections/',
+  correctionById: (id) => `timesheet/corrections/${id}/`,
+  correctionDecision: (id) => `timesheet/corrections/${id}/decision/`,
+  discrepancies: 'timesheet/discrepancies/',
+  discrepancyFlags: 'timesheet/discrepancy-flags/',
+  reconciliations: 'timesheet/reconciliations/',
+
+  // Designations & Missing Manager Flags
+  designationPropose: 'timesheet/designations/propose/',
+  designationConfirm: 'timesheet/designations/confirm/',
+  missingManagerFlags: 'timesheet/missing-manager-flags/',
+  missingManagerResolve: (id) => `timesheet/missing-manager-flags/${id}/resolve/`,
+
+  // Dashboards
+  employeeDashboard: 'timesheet/dashboard/employee/',
+  tlDashboard: 'timesheet/dashboard/tl/',
+  ceoDashboard: 'timesheet/dashboard/ceo/',
+}
+
+export const COMPANY_SETTINGS_ENDPOINTS = {
+  settings: 'company-settings/',
+  timezoneSchedule: 'company-timezone/schedule/',
+}
+
+export const HR_OPS_ENDPOINTS = {
+  workUpdates: 'hr-ops/work-updates/',
+  workUpdateAmend: 'hr-ops/work-updates/amend/',
+  directives: 'hr-ops/directives/',
+  directiveById: (id) => `hr-ops/directives/${id}/`,
+  directiveActions: (id) => `hr-ops/directives/${id}/actions/`,
+  directiveEvidence: (id) => `hr-ops/directives/${id}/evidence/`,
+  initiatives: 'hr-ops/initiatives/',
+  initiativeById: (id) => `hr-ops/initiatives/${id}/`,
+  ceoWorkload: 'hr-ops/ceo/workload/',
+  blockers: 'hr-ops/blockers/',
+  blockerResolve: (id) => `hr-ops/blockers/${id}/resolve/`,
+}
+
 export {
   AUTH_ENDPOINTS,
   EMPLOYEE_ENDPOINTS,

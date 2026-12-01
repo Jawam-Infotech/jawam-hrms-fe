@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BrowserRouter } from 'react-router-dom'
+import TimeSheetCard from './TimeSheetCard.jsx'
+
+vi.mock('../../services/api/index.js', () => ({
+  timesheetApi: {
+    getEmployeeDashboard: vi.fn(),
+  },
+}))
+
+import { timesheetApi } from '../../services/api/index.js'
+
+afterEach(cleanup)
+
+describe('TimeSheetCard Component (Phase 4 Dashboard Widget)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('renders live employee timesheet stats from getEmployeeDashboard', async () => {
+    timesheetApi.getEmployeeDashboard.mockResolvedValue({
+      date: '2026-11-26',
+      total_minutes: 480, // 8h
+      segment_count: 3,
+      week: {
+        total_minutes: 1920, // 32h
+        target_minutes: 2400, // 40h
+      },
+    })
+
+    render(
+      <BrowserRouter>
+        <TimeSheetCard />
+      </BrowserRouter>
+    )
+
+    await waitFor(() => {
+      expect(timesheetApi.getEmployeeDashboard).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('3 sessions today')).toBeDefined()
+      expect(screen.getByText('8h 0m')).toBeDefined()
+      expect(screen.getByText(/32h 0m/)).toBeDefined()
+      expect(screen.getByText(/\/ 40h 0m/)).toBeDefined()
+    })
+  })
+
+  it('renders provided initialData without triggering api call', () => {
+    const mockData = {
+      date: '2026-11-26',
+      total_minutes: 300, // 5h
+      segment_count: 1,
+      week: {
+        total_minutes: 1200, // 20h
+        target_minutes: 2400,
+      },
+    }
+
+    render(
+      <BrowserRouter>
+        <TimeSheetCard initialData={mockData} />
+      </BrowserRouter>
+    )
+
+    expect(timesheetApi.getEmployeeDashboard).not.toHaveBeenCalled()
+    expect(screen.getByText('1 session today')).toBeDefined()
+    expect(screen.getByText('5h 0m')).toBeDefined()
+  })
+})
