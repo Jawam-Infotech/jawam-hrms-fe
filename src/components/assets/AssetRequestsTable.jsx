@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AssetStatusBadge from './AssetStatusBadge'
 import AssetRequestDetailsModal from './AssetRequestDetailsModal'
 import AssetRequestsPagination from './AssetRequestsPagination'
 import useAssetRequestActions from '../../hooks/useAssetRequestActions'
 import OldAssetActionModal from './OldAssetActionModal'
 import AssetFilters from './AssetFilters'
+import useDebouncedValue from '../../hooks/useDebouncedValue.js'
 
 function AssetRequestsTable({
   assetRequests,
@@ -20,23 +21,28 @@ function AssetRequestsTable({
   userRole,
 }) {
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search)
+  const previousDebouncedSearch = useRef(debouncedSearch)
+  const filtersRef = useRef(filters)
+  const onFiltersChangeRef = useRef(onFiltersChange)
+  useEffect(() => {
+    filtersRef.current = filters
+    onFiltersChangeRef.current = onFiltersChange
+  }, [filters, onFiltersChange])
+
+  useEffect(() => {
+    if (previousDebouncedSearch.current === debouncedSearch) return
+    previousDebouncedSearch.current = debouncedSearch
+    const nextFilters = { ...filtersRef.current }
+    if (debouncedSearch.trim()) nextFilters.search = debouncedSearch.trim()
+    else delete nextFilters.search
+    onFiltersChangeRef.current?.(nextFilters)
+  }, [debouncedSearch])
 
   const handleSearchChange = (event) => {
   const value = event.target.value
 
   setSearch(value)
-
-  const nextFilters = {
-    ...filters,
-  }
-
-  if (value.trim()) {
-    nextFilters.search = value.trim()
-  } else {
-    delete nextFilters.search
-  }
-
-  onFiltersChange?.(nextFilters)
 }
 
   const currentPage = pagination?.page || 1
@@ -116,10 +122,6 @@ function AssetRequestsTable({
         onClick={() => {
           setSearch('')
 
-          const nextFilters = { ...filters }
-          delete nextFilters.search
-
-          onFiltersChange?.(nextFilters)
         }}
         className="absolute right-3 top-1/2 -translate-y-1/2 text-sm text-[#6b7280] hover:text-[#111827]"
       >

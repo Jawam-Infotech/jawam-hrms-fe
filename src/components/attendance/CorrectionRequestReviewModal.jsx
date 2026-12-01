@@ -1,4 +1,4 @@
-import {useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Check,
   Clock3,
@@ -27,6 +27,19 @@ function formatDisplayTime(value) {
 
 function formatTimeForInput(value) {
   if (!value) return ''
+
+  // Preserve the clock time sent by the API, including its explicit offset.
+  // Converting the value through the browser timezone can otherwise shift an
+  // IST timestamp when the reviewer is in a different timezone.
+  const timestampMatch = String(value).match(/T(\d{2}):(\d{2})/)
+  if (timestampMatch) {
+    return `${timestampMatch[1]}:${timestampMatch[2]}`
+  }
+
+  const timeMatch = String(value).match(/^(\d{2}):(\d{2})/)
+  if (timeMatch) {
+    return `${timeMatch[1]}:${timeMatch[2]}`
+  }
 
   const date = new Date(value)
 
@@ -130,6 +143,29 @@ function CorrectionRequestReviewModal({
 
   const [isSubmitting, setIsSubmitting] =
     useState(false)
+
+  useEffect(() => {
+    // The detail response arrives after the modal mounts, so local form state
+    // must be synchronized when the selected request changes.
+    if (!correctionRequest) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setEditedCheckIn('')
+      setEditedCheckOut('')
+      setEditedBreaks([])
+      setReviewComment('')
+      return
+    }
+
+    setEditedCheckIn(
+      formatTimeForInput(correctionRequest.proposed_check_in),
+    )
+    setEditedCheckOut(
+      formatTimeForInput(correctionRequest.proposed_check_out),
+    )
+    setEditedBreaks(createInitialBreaks(correctionRequest))
+    setReviewComment(correctionRequest.review_comment || '')
+    setReviewCommentError('')
+  }, [correctionRequest])
 
   const originalBreaks =
     createOriginalBreaks(correctionRequest)

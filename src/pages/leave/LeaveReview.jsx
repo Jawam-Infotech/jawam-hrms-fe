@@ -58,14 +58,8 @@ const {
   error,
 
   search,
-  status,
-  leaveType,
-  sortBy,
 
   setSearch,
-  setStatus,
-  setLeaveType,
-  setSortBy,
 
   selectedRequest,
   selectRequest,
@@ -443,20 +437,8 @@ useEffect(() => {
 
             <LeaveToolbar
               search={search}
-              status={status}
-              leaveType={leaveType}
-              sortBy={sortBy}
               onSearchChange={
                 setSearch
-              }
-              onStatusChange={
-                setStatus
-              }
-              onLeaveTypeChange={
-                setLeaveType
-              }
-              onSortChange={
-                setSortBy
               }
             />
 

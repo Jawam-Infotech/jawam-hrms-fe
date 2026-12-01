@@ -16,7 +16,8 @@ import PayrollReports from './PayrollReports.jsx'
 import { getApiErrorMessage } from '../../utils/apiErrorMessage.js'
 import { Download } from 'lucide-react'
 import PayslipPreview from '../../components/payroll/PayslipPreview.jsx'
-import { downloadPayslipPreview, getPayslipFilename } from '../../utils/payslipPdf.js'
+import { generatePayslipPdfBlob, getPayslipFilename } from '../../utils/payslipPdf.js'
+import PayslipPdfViewer from '../../components/payroll/PayslipPdfViewer.jsx'
 import PaymentStatusBadge from '../../components/payroll/PaymentStatusBadge.jsx'
 
 function Payroll() {
@@ -36,6 +37,8 @@ function Payroll() {
   const [payslipError, setPayslipError] = useState(null)
   const [previewPayroll, setPreviewPayroll] = useState(null)
   const [pendingPdf, setPendingPdf] = useState(null)
+  const [pdfUrl, setPdfUrl] = useState(null)
+  const [pdfFilename, setPdfFilename] = useState('payslip.pdf')
   const payslipPreviewRef = useRef(null)
   const {
     payrolls,
@@ -95,11 +98,16 @@ function Payroll() {
     let cancelled = false
     const exportPreview = async () => {
       try {
-        await downloadPayslipPreview(payslipPreviewRef.current, previewPayroll)
+        const blob = await generatePayslipPdfBlob(payslipPreviewRef.current, previewPayroll)
+        const url = URL.createObjectURL(blob)
         if (!cancelled) {
+          setPdfUrl(url)
+          setPdfFilename(getPayslipFilename(previewPayroll))
           setPendingPdf(null)
           setPreviewPayroll(null)
           setPayslipLoadingId(null)
+        } else {
+          URL.revokeObjectURL(url)
         }
       } catch (requestError) {
         if (!cancelled) {
@@ -113,6 +121,15 @@ function Payroll() {
     void exportPreview()
     return () => { cancelled = true }
   }, [pendingPdf, previewPayroll])
+
+  useEffect(() => {
+    if (!pdfUrl) return undefined
+    return () => URL.revokeObjectURL(pdfUrl)
+  }, [pdfUrl])
+
+  const closePayslipViewer = () => {
+    setPdfUrl(null)
+  }
 
   useEffect(() => {
     // The URL is the source of truth when navigating with browser controls.
@@ -343,7 +360,7 @@ function Payroll() {
               !payrollError &&
               payrolls.length > 0 && (
                 <div className="overflow-x-auto">
-                  <table className="min-w-full text-left text-[14px] text-[#374151]">
+                  <table className="w-full min-w-full text-left text-[14px] text-[#374151]">
                     <thead className="border-b border-[#e5e7eb] text-[#6b7280]">
                       <tr>
                         <th className="py-4 font-semibold">
@@ -408,7 +425,7 @@ function Payroll() {
                                 View
                               </button>
                               {activeTab === 'my' && payroll.payment_status === 'PAID' && (
-                                <button type="button" onClick={() => handleDownloadPayslip(payroll)} disabled={payslipLoadingId !== null} className="inline-flex items-center gap-1 rounded-full border border-[#d1d5db] px-4 py-2 text-[12px] font-semibold text-[#374151] disabled:cursor-not-allowed disabled:opacity-50"><Download size={14} aria-hidden="true" />{payslipLoadingId === payroll.id ? 'Downloading...' : 'Download'}</button>
+                                <button type="button" onClick={() => handleDownloadPayslip(payroll)} disabled={payslipLoadingId !== null} className="inline-flex items-center gap-1 rounded-full border border-[#d1d5db] px-4 py-2 text-[12px] font-semibold text-[#374151] disabled:cursor-not-allowed disabled:opacity-50"><Download size={14} aria-hidden="true" />{payslipLoadingId === payroll.id ? 'Loading...' : 'View PDF'}</button>
                               )}
                             </div>
                           </td>
@@ -457,6 +474,7 @@ function Payroll() {
         error={lateGenerationError}
       />
       <PayslipPreview exportOnly payroll={previewPayroll} previewRef={payslipPreviewRef} onClose={() => { if (!pendingPdf) setPreviewPayroll(null) }} />
+      <PayslipPdfViewer pdfUrl={pdfUrl} filename={pdfFilename} onClose={closePayslipViewer} />
     </DashboardLayout>
   )
 }

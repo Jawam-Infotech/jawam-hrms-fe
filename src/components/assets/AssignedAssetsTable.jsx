@@ -4,9 +4,22 @@ function AssignedAssetsTable({
   onReplaceAsset,
 }) {
   const formatDate = (date) => {
-    if (!date) return '—'
+    if (!date || typeof date !== 'string') return '—'
 
-    return new Date(date).toLocaleDateString('en-IN', {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+    if (!match) return '—'
+
+    const [, year, month, day] = match
+    const parsedDate = new Date(Number(year), Number(month) - 1, Number(day))
+    if (
+      parsedDate.getFullYear() !== Number(year) ||
+      parsedDate.getMonth() !== Number(month) - 1 ||
+      parsedDate.getDate() !== Number(day)
+    ) {
+      return '—'
+    }
+
+    return parsedDate.toLocaleDateString('en-IN', {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -39,26 +52,33 @@ function AssignedAssetsTable({
       </div>
 
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[800px] border-collapse">
+        <table className="w-full min-w-[1100px] table-fixed border-collapse">
+          <colgroup>
+            <col className="w-[22%]" />
+            <col className="w-[16%]" />
+            <col className="w-[16%]" />
+            <col className="w-[14%]" />
+            <col className="w-[32%]" />
+          </colgroup>
           <thead>
-            <tr className="border-b border-[#e5e7eb]">
-              <th className="px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
+            <tr className="border-b border-[#e5e7eb] align-middle">
+              <th className="whitespace-nowrap px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
                 Asset Name
               </th>
 
-              <th className="px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
+              <th className="whitespace-nowrap px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
                 Asset ID
               </th>
 
-              <th className="px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
+              <th className="whitespace-nowrap px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
                 Date From
               </th>
 
-              <th className="px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
+              <th className="whitespace-nowrap px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
                 Status
               </th>
 
-              <th className="px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
+              <th className="whitespace-nowrap px-4 py-4 text-left text-[12px] font-extrabold uppercase tracking-wide text-[#6b7280]">
                 Action
               </th>
             </tr>
@@ -78,21 +98,23 @@ function AssignedAssetsTable({
               assets.map((asset) => (
                 <tr
                   key={asset.id}
-                  className="border-b border-[#e5e7eb] transition hover:bg-[#f9fafb]"
+                  className="border-b border-[#e5e7eb] align-middle transition hover:bg-[#f9fafb]"
                 >
-                  <td className="px-4 py-4 text-[14px] font-bold text-[#111827]">
+                  <td className="max-w-0 px-4 py-4 text-[14px] font-bold text-[#111827]">
+                    <span className="block truncate" title={asset.asset_type_name || '—'}>
                     {asset.asset_type_name || '—'}
+                    </span>
                   </td>
 
-                  <td className="px-4 py-4 text-[14px] font-medium text-[#374151]">
+                  <td className="whitespace-nowrap px-4 py-4 text-[14px] font-medium text-[#374151]">
                     {asset.asset_tag || '—'}
                   </td>
 
-                  <td className="px-4 py-4 text-[14px] font-medium text-[#374151]">
+                  <td className="whitespace-nowrap px-4 py-4 text-[14px] font-medium text-[#374151]">
                     {formatDate(asset.date_from)}
                   </td>
 
-                  <td className="px-4 py-4">
+                  <td className="px-4 py-4 align-middle">
                     <span
                       className={`inline-flex rounded-full px-3 py-1 text-[12px] font-bold ${getStatusStyle(
                         asset.status,
@@ -102,14 +124,14 @@ function AssignedAssetsTable({
                     </span>
                   </td>
 
-                  <td className="px-4 py-4">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <td className="px-4 py-4 align-middle">
+                    <div className="flex items-center gap-2 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() =>
                           onReplaceAsset?.(asset)
                         }
-                        className="rounded-full border border-[#dc2626] bg-white px-4 py-2 text-[12px] font-bold text-[#dc2626] transition-all hover:bg-[#fef2f2]"
+                        className="rounded-full bg-[#fee2e2] px-4 py-2 text-[12px] font-bold text-[#dc2626] transition-all hover:bg-[#fecaca] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Report Replacement
                       </button>
@@ -119,7 +141,7 @@ function AssignedAssetsTable({
                         onClick={() =>
                           onReturnAsset?.(asset)
                         }
-                        className="rounded-full border border-[#0d9488] bg-white px-4 py-2 text-[12px] font-bold text-[#0d9488] transition-all hover:bg-[#f0fdfa]"
+                        className="rounded-full bg-[#ccfbf1] px-4 py-2 text-[12px] font-bold text-[#0d9488] transition-all hover:bg-[#99f6e4] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         Return Asset
                       </button>

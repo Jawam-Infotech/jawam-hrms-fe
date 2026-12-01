@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   fetchDisposalRequestById,
   approveDisposalRequestById,
@@ -7,6 +7,7 @@ import {
 import DisposalRequestDetailsModal from './DisposalRequestDetailsModal'
 import AssetStatusBadge from './AssetStatusBadge'
 import AssetFilters from './AssetFilters'
+import useDebouncedValue from '../../hooks/useDebouncedValue.js'
 
 function AssetDisposalRequestsTable({
   disposalRequests = [],
@@ -26,22 +27,27 @@ function AssetDisposalRequestsTable({
   const [actionLoading, setActionLoading] = useState(false)
   const [actionError, setActionError] = useState('')
   const [search, setSearch] = useState('')
+  const debouncedSearch = useDebouncedValue(search)
+  const previousDebouncedSearch = useRef(debouncedSearch)
+  const filtersRef = useRef(disposalRequestFilters)
+  const onFiltersChangeRef = useRef(onFiltersChange)
+  useEffect(() => {
+    filtersRef.current = disposalRequestFilters
+    onFiltersChangeRef.current = onFiltersChange
+  }, [disposalRequestFilters, onFiltersChange])
+
+  useEffect(() => {
+    if (previousDebouncedSearch.current === debouncedSearch) return
+    previousDebouncedSearch.current = debouncedSearch
+    const filters = { ...filtersRef.current }
+    if (debouncedSearch.trim()) filters.search = debouncedSearch.trim()
+    else delete filters.search
+    onFiltersChangeRef.current?.(filters)
+  }, [debouncedSearch])
   const handleSearchChange = (event) => {
   const value = event.target.value
 
   setSearch(value)
-
-  const filters = {
-    ...disposalRequestFilters,
-  }
-
-  if (value.trim()) {
-    filters.search = value.trim()
-  } else {
-    delete filters.search
-  }
-
-  onFiltersChange?.(filters)
 }
 
   const totalPages = Math.max(

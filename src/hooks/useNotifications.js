@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   getAllNotifications,
   getUnreadNotificationCount,
@@ -13,6 +13,7 @@ import {
 } from '../utils/projectNotificationService.js'
 
 function useNotifications() {
+  const MIN_REFRESH_INTERVAL = 30_000
   const [notifications, setNotifications] = useState([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -20,8 +21,14 @@ function useNotifications() {
   const [isMarkingAllRead, setIsMarkingAllRead] = useState(false)
   const [deletingNotificationId, setDeletingNotificationId] = useState(null)
   const [isClearingAll, setIsClearingAll] = useState(false)
+  const inFlightRequest = useRef(null)
+  const lastRefreshAt = useRef(0)
 
-  const loadNotifications = useCallback(async () => {
+  const loadNotifications = useCallback(async ({ force = false } = {}) => {
+    if (inFlightRequest.current) return inFlightRequest.current
+    if (!force && Date.now() - lastRefreshAt.current < MIN_REFRESH_INTERVAL) return null
+
+    const request = (async () => {
     try {
       setLoading(true)
       setError(null)
@@ -60,6 +67,14 @@ function useNotifications() {
       setError(err)
     } finally {
       setLoading(false)
+      lastRefreshAt.current = Date.now()
+    }
+    })()
+    inFlightRequest.current = request
+    try {
+      return await request
+    } finally {
+      if (inFlightRequest.current === request) inFlightRequest.current = null
     }
   }, [])
 
@@ -175,7 +190,7 @@ function useNotifications() {
 
   useEffect(() => {
     const loadInitialNotifications = async () => {
-      await loadNotifications()
+      await loadNotifications({ force: true })
     }
 
     void loadInitialNotifications()
@@ -184,14 +199,17 @@ function useNotifications() {
   // Sync across tabs/windows and internal custom events
   useEffect(() => {
     const handleSync = () => {
-      loadNotifications()
+      void loadNotifications()
+    }
+    const handleForcedSync = () => {
+      void loadNotifications({ force: true })
     }
 
     let bc = null
     try {
       if (typeof BroadcastChannel !== 'undefined') {
         bc = new BroadcastChannel(NOTIF_BC_CHANNEL)
-        bc.onmessage = handleSync
+        bc.onmessage = handleForcedSync
       }
     } catch (e) {
       console.error(e)
@@ -199,12 +217,12 @@ function useNotifications() {
 
     window.addEventListener('storage', handleSync)
     window.addEventListener('focus', handleSync)
-    window.addEventListener(NOTIF_POPUP_EVENT, handleSync)
+    window.addEventListener(NOTIF_POPUP_EVENT, handleForcedSync)
     return () => {
       if (bc) bc.close()
       window.removeEventListener('storage', handleSync)
       window.removeEventListener('focus', handleSync)
-      window.removeEventListener(NOTIF_POPUP_EVENT, handleSync)
+      window.removeEventListener(NOTIF_POPUP_EVENT, handleForcedSync)
     }
   }, [loadNotifications])
 
@@ -220,7 +238,7 @@ function useNotifications() {
     deletingNotificationId,
     clearAll,
     isClearingAll,
-    refreshNotifications: loadNotifications,
+    refreshNotifications: () => loadNotifications({ force: true }),
   }
 }
 

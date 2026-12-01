@@ -1,9 +1,10 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { fetchInventoryRequests } from '../services/assetService'
 
 function useInventoryRequests() {
   const [inventoryRequests, setInventoryRequests] = useState([])
   const [inventoryRequestFilters, setInventoryRequestFilters] = useState({})
+  const requestSequence = useRef(0)
 
   const [inventoryRequestsPagination, setInventoryRequestsPagination] =
     useState({
@@ -15,6 +16,7 @@ function useInventoryRequests() {
 
   const loadInventoryRequests = useCallback(
     async (page = 1, filters = inventoryRequestFilters) => {
+      const requestId = ++requestSequence.current
       const response = await fetchInventoryRequests({
         ...filters,
         page,
@@ -24,6 +26,7 @@ function useInventoryRequests() {
         ? response
         : response?.results || []
 
+      if (requestId !== requestSequence.current) return
       setInventoryRequests(requests)
 
       setInventoryRequestsPagination({

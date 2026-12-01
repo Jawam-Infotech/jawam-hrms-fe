@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useState,
 } from 'react'
 
@@ -15,7 +14,6 @@ import {
 import {
   approveLeave,
   getLeaveHistory,
-  getLeaveTypes,
   getPendingRequests,
   partiallyAcceptLeave,
   rejectLeave,
@@ -36,18 +34,6 @@ function useLeaveReview() {
 
   const [search, setSearch] =
     useState('')
-
-  const [status, setStatus] =
-    useState('All')
-
-  const [leaveType, setLeaveType] =
-    useState('All')
-
-  const [sortBy, setSortBy] =
-    useState('newest')
-
-  const [leaveTypes, setLeaveTypes] =
-    useState([])
 
   const [currentPage, setCurrentPage] =
     useState(1)
@@ -140,13 +126,46 @@ function useLeaveReview() {
           setLoading(true)
           setError(null)
 
-          const response =
-            await getPendingRequests({
-              status:
-                requestedQueueStatus,
-              page:
-                requestedPage,
+          const query = search.trim().toLowerCase()
+          const requestParams = (page) => ({
+            status: requestedQueueStatus,
+            page,
+            ...(query ? { search: search.trim() } : {}),
+          })
+          let response = await getPendingRequests(requestParams(1))
+
+          if (query) {
+            const allRecords = [...(response?.results || [])]
+            let page = 1
+            while (response?.next) {
+              page += 1
+              response = await getPendingRequests(requestParams(page))
+              allRecords.push(...(response?.results || []))
+            }
+
+            const matches = allRecords.filter((request) => {
+              const user = request.user || {}
+              const searchableValues = [
+                request.employeeName,
+                user.employee_id,
+                user.employeeId,
+                user.id,
+                user.email,
+                request.employee_id,
+                request.employeeId,
+              ]
+              return searchableValues.some((value) =>
+                String(value || '').toLowerCase().includes(query),
+              )
             })
+            const start = (requestedPage - 1) * LEAVE_REVIEW_PAGE_SIZE
+            const results = matches.slice(start, start + LEAVE_REVIEW_PAGE_SIZE)
+            setRequests(results)
+            setTotalCount(matches.length)
+            setPreviousPage(requestedPage > 1 ? requestedPage - 1 : null)
+            setNextPage(start + LEAVE_REVIEW_PAGE_SIZE < matches.length ? requestedPage + 1 : null)
+            return { results, count: matches.length, next: start + LEAVE_REVIEW_PAGE_SIZE < matches.length, previous: requestedPage > 1 }
+          }
 
           setRequests(
             response?.results || [],
@@ -183,7 +202,7 @@ function useLeaveReview() {
           setLoading(false)
         }
       },
-      [],
+      [search],
     )
 
 
@@ -219,45 +238,6 @@ function useLeaveReview() {
    * LOAD LEAVE TYPES
    * =========================
    */
-
-  useEffect(() => {
-    let cancelled = false
-
-    const loadTypes = async () => {
-      try {
-        const response =
-          await getLeaveTypes()
-
-        if (cancelled) {
-          return
-        }
-
-        setLeaveTypes(
-          Array.isArray(response)
-            ? response.filter(
-                (type) =>
-                  type?.is_active !== false,
-              )
-            : [],
-        )
-      } catch (requestError) {
-        if (!cancelled) {
-          setLeaveTypes([])
-        }
-
-        console.error(
-          'Failed to load leave types:',
-          requestError,
-        )
-      }
-    }
-
-    void loadTypes()
-
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
 
   /*
@@ -663,27 +643,14 @@ function useLeaveReview() {
 
   return {
     requests,
-    leaveTypes,
-
     loading,
     error,
 
     search,
-    status,
-    leaveType,
-    sortBy,
 
     setSearch:
       updateFilter(setSearch),
 
-    setStatus:
-      updateFilter(setStatus),
-
-    setLeaveType:
-      updateFilter(setLeaveType),
-
-    setSortBy:
-      updateFilter(setSortBy),
 
     queueStatus,
 

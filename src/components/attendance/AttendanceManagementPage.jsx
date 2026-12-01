@@ -199,6 +199,7 @@ function AttendanceManagementPage({
         onStatusFilterChange={onStatusFilterChange}
         onRefresh={refreshAttendance}
         loading={loading}
+        scope={scope}
       />
 
       <AttendanceTrendChart

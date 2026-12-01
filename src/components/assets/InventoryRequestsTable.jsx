@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import AssetStatusBadge from './AssetStatusBadge'
 import InventoryRequestDetailsModal from './InventoryRequestDetailsModal'
 import {
@@ -8,6 +8,7 @@ import {
   receiveInventoryRequestById,
 } from '../../services/assetService'
 import AssetFilters from './AssetFilters'
+import useDebouncedValue from '../../hooks/useDebouncedValue.js'
 
 function InventoryRequestsTable({
   inventoryRequests = [],
@@ -32,23 +33,28 @@ function InventoryRequestsTable({
   const [actionLoading, setActionLoading] = useState(false)
 const [actionError, setActionError] = useState('')
 const [search, setSearch] = useState('')
+const debouncedSearch = useDebouncedValue(search)
+const previousDebouncedSearch = useRef(debouncedSearch)
+const filtersRef = useRef(inventoryRequestFilters)
+const onFiltersChangeRef = useRef(onFiltersChange)
+useEffect(() => {
+  filtersRef.current = inventoryRequestFilters
+  onFiltersChangeRef.current = onFiltersChange
+}, [inventoryRequestFilters, onFiltersChange])
+
+useEffect(() => {
+  if (previousDebouncedSearch.current === debouncedSearch) return
+  previousDebouncedSearch.current = debouncedSearch
+  const filters = { ...filtersRef.current }
+  if (debouncedSearch.trim()) filters.search = debouncedSearch.trim()
+  else delete filters.search
+  onFiltersChangeRef.current?.(filters)
+}, [debouncedSearch])
 
 const handleSearchChange = (event) => {
   const value = event.target.value
 
   setSearch(value)
-
-  const filters = {
-    ...inventoryRequestFilters,
-  }
-
-  if (value.trim()) {
-    filters.search = value.trim()
-  } else {
-    delete filters.search
-  }
-
-  onFiltersChange?.(filters)
 }
 
 
@@ -208,12 +214,6 @@ const handleSearchChange = (event) => {
         onClick={() => {
           setSearch('')
 
-          const filters = {
-            ...inventoryRequestFilters,
-          }
-
-          delete filters.search
-          onFiltersChange?.(filters)
         }}
         className="absolute right-3 top-1/2 -translate-y-1/2 text-[#6b7280] hover:text-[#111827]"
         aria-label="Clear search"

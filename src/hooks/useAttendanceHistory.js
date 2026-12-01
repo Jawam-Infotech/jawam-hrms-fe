@@ -5,7 +5,7 @@ import { getMyAttendance, getMyAttendanceCalendar } from '../services/attendance
 import { getMonthDateRange, mapRecordsByDay } from '../utils/attendanceHelpers.js'
 
 function useAttendanceHistory(currentDate) {
-  const { holidayMap, refreshHolidays } = useHolidayCatalog()
+  const { holidayMap } = useHolidayCatalog()
   const [{ startDate, endDate }, setDateRange] = useState(() => getMonthDateRange(currentDate))
   const [records, setRecords] = useState([])
   const [calendar, setCalendar] = useState([])
@@ -21,8 +21,7 @@ function useAttendanceHistory(currentDate) {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDateRange(getMonthDateRange(currentDate))
     setCurrentPage(1)
-    void refreshHolidays()
-  }, [currentDate, refreshHolidays])
+  }, [currentDate])
 
   const loadAttendance = useCallback(async () => {
     try {
