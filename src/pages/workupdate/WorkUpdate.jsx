@@ -12,7 +12,36 @@ import { getTimesheetErrorMessage } from '../../utils/timesheetUtils.js'
  * - GET / POST /hr-ops/work-updates/ + /hr-ops/work-updates/amend/
  * - GET /hr-ops/completions/{id}/evidence/ & GET /hr-ops/evidence/{id}/download/
  */
-const ACTIVE_DIRECTIVE_STATUSES = ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'REOPENED', 'CLARIFICATION_REQUESTED']
+const ACTIVE_DIRECTIVE_STATUSES = ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'CLARIFICATION_REQUESTED']
+
+function getLatestWorkUpdateSnapshot(upd) {
+  if (!upd) return null
+  const hist = Array.isArray(upd.history) ? upd.history : []
+  if (hist.length === 0) return upd
+  const best = hist.reduce((acc, item) => {
+    if (!acc) return item
+    if (item?.version != null && acc?.version != null) {
+      return Number(item.version) >= Number(acc.version) ? item : acc
+    }
+    const tItem = item?.amended_at || item?.created_at || item?.updated_at
+    const tAcc = acc?.amended_at || acc?.created_at || acc?.updated_at
+    if (tItem && tAcc) {
+      return new Date(tItem).getTime() >= new Date(tAcc).getTime() ? item : acc
+    }
+    return item
+  }, null)
+  return {
+    ...best,
+    today_summary: best?.today_summary ?? upd.today_summary ?? '',
+    tomorrow_plan: best?.tomorrow_plan ?? upd.tomorrow_plan ?? '',
+    progress_entries:
+      Array.isArray(best?.progress_entries) && best.progress_entries.length > 0
+        ? best.progress_entries
+        : Array.isArray(upd.progress_entries)
+        ? upd.progress_entries
+        : [],
+  }
+}
 
 function WorkUpdate() {
   const [directives, setDirectives] = useState([])
@@ -106,18 +135,21 @@ function WorkUpdate() {
     setSuccessBanner(msg)
   }
 
-  const handleOpenDailyUpdate = (amend = false, preselectedDirective = null, preselectedWorkItem = null) => {
+  const handleOpenDailyUpdate = (amend = false, preselectedDirective = null, preselectedWorkItem = null, updateRecord = null) => {
     setActionError('')
     setIsAmendMode(amend)
-    const targetDate = companyDate || ''
-    const existingForDate = amend && targetDate ? updates.find((u) => u.date === targetDate) : null
-    const existingEntries = Array.isArray(existingForDate?.progress_entries) ? existingForDate.progress_entries : []
+    const targetDate = updateRecord?.local_date || updateRecord?.date || companyDate || ''
+    const existingForDate = amend
+      ? updateRecord || (targetDate ? updates.find((u) => (u.local_date || u.date) === targetDate) : null)
+      : null
+    const snapshot = getLatestWorkUpdateSnapshot(existingForDate)
+    const existingEntries = Array.isArray(snapshot?.progress_entries) ? snapshot.progress_entries : []
 
     const activeDirs = directives.filter((d) =>
       ACTIVE_DIRECTIVE_STATUSES.includes(String(d.status || '').toUpperCase())
     )
     const directiveEntries = activeDirs.map((d) => {
-      const prior = existingEntries.find((pe) => Number(pe.directive_id) === Number(d.id))
+      const prior = existingEntries.find((pe) => Number(pe.directive_id ?? pe.directive) === Number(d.id))
       return {
         directive_id: d.id,
         title: d.title,
@@ -135,8 +167,8 @@ function WorkUpdate() {
 
     setUpdateForm({
       date: targetDate,
-      today_summary: existingForDate?.today_summary || '',
-      tomorrow_plan: existingForDate?.tomorrow_plan || '',
+      today_summary: snapshot?.today_summary || '',
+      tomorrow_plan: snapshot?.tomorrow_plan || '',
       directiveEntries,
       work_item_id: preselectedWorkItem?.id ? String(preselectedWorkItem.id) : '',
       work_item_summary: '',
@@ -169,9 +201,13 @@ function WorkUpdate() {
 
     for (const entry of updateForm.directiveEntries) {
       const rawPct = String(entry.percentage ?? '').trim()
+      if (!/^\d+$/.test(rawPct)) {
+        setActionError(`Progress percentage for directive "${entry.title}" must be an integer between 0 and 100.`)
+        return
+      }
       const pct = Number(rawPct)
-      if (!rawPct || Number.isNaN(pct) || pct < 0 || pct > 100) {
-        setActionError(`Progress percentage for directive "${entry.title}" must be between 0 and 100.`)
+      if (!Number.isInteger(pct) || pct < 0 || pct > 100) {
+        setActionError(`Progress percentage for directive "${entry.title}" must be an integer between 0 and 100.`)
         return
       }
       if (!entry.work_summary.trim()) {
@@ -372,7 +408,7 @@ function WorkUpdate() {
     }
   }
 
-  const activeDirCount = directives.filter((d) => !['COMPLETED', 'CANCELLED', 'ARCHIVED'].includes(String(d.status || '').toUpperCase())).length
+  const activeDirCount = directives.filter((d) => ACTIVE_DIRECTIVE_STATUSES.includes(String(d.status || '').toUpperCase())).length
   const completedDirCount = directives.filter((d) => String(d.status || '').toUpperCase() === 'COMPLETED').length
   const activeWorkItemsCount = workItems.filter((w) => String(w.status || '').toUpperCase() === 'ACTIVE').length
 
@@ -677,11 +713,14 @@ function WorkUpdate() {
                 No daily work updates recorded yet.
               </div>
             ) : (
-              updates.map((upd, idx) => (
-                <div key={upd.id || `${upd.date}-${idx}`} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
+              updates.map((upd, idx) => {
+                const snap = getLatestWorkUpdateSnapshot(upd)
+                const updDate = upd.local_date || upd.date
+                return (
+                <div key={upd.id || `${updDate}-${idx}`} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
                   <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#f1f5f9] pb-3">
                     <div className="flex items-center gap-2">
-                      <span className="font-black text-sm text-[#111827]">{upd.date}</span>
+                      <span className="font-black text-sm text-[#111827]">{updDate}</span>
                       {upd.late && (
                         <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
                           LATE
@@ -690,16 +729,7 @@ function WorkUpdate() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsAmendMode(true)
-                        setUpdateForm((prev) => ({
-                          ...prev,
-                          date: upd.date || companyDate,
-                          today_summary: upd.today_summary || '',
-                          tomorrow_plan: upd.tomorrow_plan || '',
-                        }))
-                        setIsUpdateModalOpen(true)
-                      }}
+                      onClick={() => handleOpenDailyUpdate(true, null, null, upd)}
                       className="text-xs font-bold text-blue-600 hover:underline"
                     >
                       Amend
@@ -708,15 +738,16 @@ function WorkUpdate() {
                   <div className="grid gap-3 sm:grid-cols-2 text-xs">
                     <div className="rounded-xl bg-[#f8fafc] p-3 border border-[#f1f5f9]">
                       <p className="font-bold text-[#111827]">Today&apos;s Summary</p>
-                      <p className="mt-1 text-slate-600">{upd.today_summary || '—'}</p>
+                      <p className="mt-1 text-slate-600">{snap?.today_summary || '—'}</p>
                     </div>
                     <div className="rounded-xl bg-[#f8fafc] p-3 border border-[#f1f5f9]">
                       <p className="font-bold text-[#111827]">Tomorrow&apos;s Plan</p>
-                      <p className="mt-1 text-slate-600">{upd.tomorrow_plan || '—'}</p>
+                      <p className="mt-1 text-slate-600">{snap?.tomorrow_plan || '—'}</p>
                     </div>
                   </div>
                 </div>
-              ))
+                )
+              })
             )}
           </div>
         )}
@@ -796,6 +827,7 @@ function WorkUpdate() {
                               type="number"
                               min="0"
                               max="100"
+                              step="1"
                               required
                               aria-label={`Percentage for ${entry.title}`}
                               value={entry.percentage}

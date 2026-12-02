@@ -221,7 +221,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
   const totalDirectives = directives.length
   const completedCount = directives.filter((d) => String(d.status || '').toUpperCase() === 'COMPLETED').length
   const inProgressCount = directives.filter((d) =>
-    ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'REOPENED', 'CLARIFICATION_REQUESTED'].includes(String(d.status || '').toUpperCase())
+    ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'CLARIFICATION_REQUESTED'].includes(String(d.status || '').toUpperCase())
   ).length
 
   return (
@@ -343,7 +343,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-xs text-[#111827]">{upd.date}</span>
+                      <span className="font-bold text-xs text-[#111827]">{upd.local_date || upd.date}</span>
                       {upd.employee_name && (
                         <span className="text-xs font-semibold text-slate-600">• {upd.employee_name}</span>
                       )}
@@ -663,7 +663,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
             <div className="flex items-center justify-between border-b pb-3">
               <div>
                 <h3 className="text-lg font-black text-[#111827]">HR Work Update Details</h3>
-                <p className="text-[#6b7280]">Date: {selectedUpdate.date}</p>
+                <p className="text-[#6b7280]">Date: {selectedUpdate.local_date || selectedUpdate.date}</p>
               </div>
               <button type="button" onClick={() => setSelectedUpdate(null)} className="text-slate-400">
                 ✕

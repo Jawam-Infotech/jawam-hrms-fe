@@ -679,9 +679,10 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     await waitFor(() => {
       expect(screen.getByText('Added queue segment description field verification')).toBeDefined()
     })
+    expect(screen.queryByText(/Submitted:/i)).toBeNull()
   })
 
-  it('prevents stale post-submit day-view refresh from overwriting a newly selected date', async () => {
+  it('prevents stale post-submit day-view refresh from overwriting a newly selected date and resets submitting state', async () => {
     let resolveStalePostSubmitDayView
     const nov25Day = {
       date: '2026-11-25',
@@ -739,6 +740,8 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     await waitFor(() => {
       expect(screen.getByText('Nov 25 Project')).toBeDefined()
       expect(screen.queryByText('Core System')).toBeNull()
+      // isSubmittingDay must be reset even though the date changed mid-request
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
     })
   })
 })

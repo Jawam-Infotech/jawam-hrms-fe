@@ -702,9 +702,7 @@ export default function Timesheet() {
         message: getTimesheetErrorMessage(err, 'Failed to submit timesheet.'),
       })
     } finally {
-      if (reqSeq === dayRequestSeqRef.current) {
-        setIsSubmittingDay(false)
-      }
+      setIsSubmittingDay(false)
     }
   }
 

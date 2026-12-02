@@ -194,14 +194,6 @@ export default function TLApprovalsQueue({
                     <Clock className="h-3.5 w-3.5" />
                     {formatMinutes(totalMinutes)} Logged
                   </span>
-                  {item.submitted_at && formatInstantTime(item.submitted_at) && (
-                    <>
-                      <span>•</span>
-                      <span>
-                        Submitted: {formatInstantTime(item.submitted_at)}
-                      </span>
-                    </>
-                  )}
                 </div>
 
                 {item.isCorrection && item.reason && (
