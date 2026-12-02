@@ -12,6 +12,8 @@ import { getTimesheetErrorMessage } from '../../utils/timesheetUtils.js'
  * - GET / POST /hr-ops/work-updates/ + /hr-ops/work-updates/amend/
  * - GET /hr-ops/completions/{id}/evidence/ & GET /hr-ops/evidence/{id}/download/
  */
+const ACTIVE_DIRECTIVE_STATUSES = ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'REOPENED', 'CLARIFICATION_REQUESTED']
+
 function WorkUpdate() {
   const [directives, setDirectives] = useState([])
   const [workItems, setWorkItems] = useState([])
@@ -32,13 +34,11 @@ function WorkUpdate() {
     date: '',
     today_summary: '',
     tomorrow_plan: '',
-    directive_id: '',
-    percentage: '50',
-    directive_summary: '',
-    next_action: '',
+    directiveEntries: [],
     work_item_id: '',
     work_item_summary: '',
     blocker_summary: '',
+    blocker_directive_id: '',
   })
 
   // Create / Edit Work Item Modal
@@ -52,6 +52,9 @@ function WorkUpdate() {
   const [directiveInputText, setDirectiveInputText] = useState('')
   const [completionFiles, setCompletionFiles] = useState([])
   const [isActingDirective, setIsActingDirective] = useState(false)
+
+  // Preserved completion request IDs per directive from completion-request POST responses
+  const [completionIdsByDirective, setCompletionIdsByDirective] = useState({})
 
   // Evidence viewer modal
   const [evidenceState, setEvidenceState] = useState(null) // { completionId, items, loading, error }
@@ -106,19 +109,50 @@ function WorkUpdate() {
   const handleOpenDailyUpdate = (amend = false, preselectedDirective = null, preselectedWorkItem = null) => {
     setActionError('')
     setIsAmendMode(amend)
+    const targetDate = companyDate || ''
+    const existingForDate = amend && targetDate ? updates.find((u) => u.date === targetDate) : null
+    const existingEntries = Array.isArray(existingForDate?.progress_entries) ? existingForDate.progress_entries : []
+
+    const activeDirs = directives.filter((d) =>
+      ACTIVE_DIRECTIVE_STATUSES.includes(String(d.status || '').toUpperCase())
+    )
+    const directiveEntries = activeDirs.map((d) => {
+      const prior = existingEntries.find((pe) => Number(pe.directive_id) === Number(d.id))
+      return {
+        directive_id: d.id,
+        title: d.title,
+        status: d.status,
+        percentage:
+          prior?.percentage != null
+            ? String(prior.percentage)
+            : d.progress != null
+            ? String(d.progress)
+            : '50',
+        work_summary: prior?.work_summary || '',
+        next_action: prior?.next_action || '',
+      }
+    })
+
     setUpdateForm({
-      date: companyDate || '',
-      today_summary: '',
-      tomorrow_plan: '',
-      directive_id: preselectedDirective?.id ? String(preselectedDirective.id) : '',
-      percentage: preselectedDirective?.progress != null ? String(preselectedDirective.progress) : '50',
-      directive_summary: '',
-      next_action: '',
+      date: targetDate,
+      today_summary: existingForDate?.today_summary || '',
+      tomorrow_plan: existingForDate?.tomorrow_plan || '',
+      directiveEntries,
       work_item_id: preselectedWorkItem?.id ? String(preselectedWorkItem.id) : '',
       work_item_summary: '',
       blocker_summary: '',
+      blocker_directive_id: preselectedDirective?.id ? String(preselectedDirective.id) : '',
     })
     setIsUpdateModalOpen(true)
+  }
+
+  const handleDirectiveEntryChange = (directiveId, field, value) => {
+    setUpdateForm((prev) => ({
+      ...prev,
+      directiveEntries: prev.directiveEntries.map((entry) =>
+        entry.directive_id === directiveId ? { ...entry, [field]: value } : entry
+      ),
+    }))
   }
 
   const handleSubmitDailyUpdate = async (e) => {
@@ -133,20 +167,29 @@ function WorkUpdate() {
       return
     }
 
+    for (const entry of updateForm.directiveEntries) {
+      const rawPct = String(entry.percentage ?? '').trim()
+      const pct = Number(rawPct)
+      if (!rawPct || Number.isNaN(pct) || pct < 0 || pct > 100) {
+        setActionError(`Progress percentage for directive "${entry.title}" must be between 0 and 100.`)
+        return
+      }
+      if (!entry.work_summary.trim()) {
+        setActionError(`Progress summary is required for active directive "${entry.title}".`)
+        return
+      }
+    }
+
     const payload = {
       date: updateForm.date,
       today_summary: updateForm.today_summary.trim(),
       tomorrow_plan: updateForm.tomorrow_plan.trim(),
-      progress_entries: updateForm.directive_id
-        ? [
-            {
-              directive_id: Number(updateForm.directive_id),
-              percentage: Math.min(100, Math.max(0, Number(updateForm.percentage) || 0)),
-              work_summary: updateForm.directive_summary.trim() || updateForm.today_summary.trim(),
-              next_action: updateForm.next_action.trim(),
-            },
-          ]
-        : [],
+      progress_entries: updateForm.directiveEntries.map((entry) => ({
+        directive_id: Number(entry.directive_id),
+        percentage: Number(entry.percentage),
+        work_summary: entry.work_summary.trim(),
+        next_action: entry.next_action.trim(),
+      })),
       work_item_entries: updateForm.work_item_id
         ? [
             {
@@ -159,7 +202,7 @@ function WorkUpdate() {
         ? [
             {
               summary: updateForm.blocker_summary.trim(),
-              directive_id: updateForm.directive_id ? Number(updateForm.directive_id) : null,
+              directive_id: updateForm.blocker_directive_id ? Number(updateForm.blocker_directive_id) : null,
               work_item_id: updateForm.work_item_id ? Number(updateForm.work_item_id) : null,
             },
           ]
@@ -266,10 +309,24 @@ function WorkUpdate() {
         await hrOpsApi.actOnDirective(directive.id, 'cancel-request', { reason: directiveInputText.trim() })
         showSuccess(`Cancellation request submitted for "${directive.title}".`)
       } else if (action === 'completion-request') {
-        await hrOpsApi.requestDirectiveCompletion(directive.id, {
+        const res = await hrOpsApi.requestDirectiveCompletion(directive.id, {
           summary: directiveInputText.trim(),
           files: completionFiles,
         })
+        const completionReqId =
+          res?.completion_request?.id ??
+          res?.completion_request_id ??
+          res?.completion_id ??
+          res?.latest_completion_id ??
+          ((res?.directive != null || res?.directive_id != null || res?.summary !== undefined || (res?.id != null && res.id !== directive.id))
+            ? res?.id
+            : null)
+        if (completionReqId != null) {
+          setCompletionIdsByDirective((prev) => ({
+            ...prev,
+            [directive.id]: completionReqId,
+          }))
+        }
         showSuccess(`Completion request submitted for "${directive.title}".`)
       }
       setDirectiveModal(null)
@@ -305,7 +362,7 @@ function WorkUpdate() {
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = ev.filename || ev.file_name || `evidence-${ev.id}`
+      a.download = ev.original_name || ev.filename || ev.file_name || `evidence-${ev.id}`
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -445,7 +502,14 @@ function WorkUpdate() {
             ) : (
               directives.map((dir) => {
                 const st = String(dir.status || '').toUpperCase()
-                const completionId = dir.latest_completion_id || dir.completion_id || dir.completion_requests?.[0]?.id
+                const completionId =
+                  dir.completion_request?.id ??
+                  dir.completion_request_id ??
+                  dir.latest_completion_id ??
+                  dir.completion_id ??
+                  dir.latest_completion?.id ??
+                  dir.completion_requests?.[0]?.id ??
+                  completionIdsByDirective[dir.id]
                 return (
                   <div key={dir.id} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -478,7 +542,7 @@ function WorkUpdate() {
                             Accept
                           </button>
                         )}
-                        {['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'REOPENED'].includes(st) && (
+                        {ACTIVE_DIRECTIVE_STATUSES.includes(st) && (
                           <>
                             <button
                               type="button"
@@ -670,11 +734,17 @@ function WorkUpdate() {
                 </button>
               </div>
               <form onSubmit={handleSubmitDailyUpdate} className="mt-4 space-y-4 text-xs">
+                {actionError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700">
+                    {actionError}
+                  </div>
+                )}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Date *</label>
                   <input
                     type="date"
                     required
+                    aria-label="Update Date"
                     value={updateForm.date}
                     onChange={(e) => setUpdateForm((p) => ({ ...p, date: e.target.value }))}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2"
@@ -685,6 +755,7 @@ function WorkUpdate() {
                   <textarea
                     rows={3}
                     required
+                    aria-label="Today's Summary"
                     value={updateForm.today_summary}
                     onChange={(e) => setUpdateForm((p) => ({ ...p, today_summary: e.target.value }))}
                     className="w-full rounded-xl border border-slate-300 p-2.5"
@@ -699,33 +770,70 @@ function WorkUpdate() {
                     className="w-full rounded-xl border border-slate-300 p-2.5"
                   />
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Directive Progress Entry (Optional)</label>
-                    <select
-                      value={updateForm.directive_id}
-                      onChange={(e) => setUpdateForm((p) => ({ ...p, directive_id: e.target.value }))}
-                      className="w-full rounded-lg border border-slate-300 bg-white p-2"
-                    >
-                      <option value="">None</option>
-                      {directives.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.title}
-                        </option>
-                      ))}
-                    </select>
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="flex items-center justify-between">
+                    <label className="block font-bold text-slate-700">
+                      Active Directive Progress Entries ({updateForm.directiveEntries.length}) *
+                    </label>
+                    <span className="text-[11px] text-slate-500">One entry required per active directive</span>
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Percentage (%)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      max="100"
-                      value={updateForm.percentage}
-                      onChange={(e) => setUpdateForm((p) => ({ ...p, percentage: e.target.value }))}
-                      className="w-full rounded-lg border border-slate-300 bg-white p-2"
-                    />
-                  </div>
+
+                  {updateForm.directiveEntries.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">No active directives requiring a progress entry.</p>
+                  ) : (
+                    updateForm.directiveEntries.map((entry) => (
+                      <div key={entry.directive_id} className="space-y-2 rounded-lg border border-slate-200 bg-white p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">{entry.title}</span>
+                          <StatusBadge status={entry.status} />
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Percentage (%) *
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              required
+                              aria-label={`Percentage for ${entry.title}`}
+                              value={entry.percentage}
+                              onChange={(e) => handleDirectiveEntryChange(entry.directive_id, 'percentage', e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white p-2"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Progress Summary *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              aria-label={`Work summary for ${entry.title}`}
+                              value={entry.work_summary}
+                              onChange={(e) => handleDirectiveEntryChange(entry.directive_id, 'work_summary', e.target.value)}
+                              placeholder="Describe progress on this directive..."
+                              className="w-full rounded-lg border border-slate-300 bg-white p-2"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Next Action
+                          </label>
+                          <input
+                            type="text"
+                            aria-label={`Next action for ${entry.title}`}
+                            value={entry.next_action}
+                            onChange={(e) => handleDirectiveEntryChange(entry.directive_id, 'next_action', e.target.value)}
+                            placeholder="Next step for this directive..."
+                            className="w-full rounded-lg border border-slate-300 bg-white p-2"
+                          />
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
                   <label className="block font-bold text-slate-700">Work Item Entry (Optional)</label>
@@ -909,7 +1017,7 @@ function WorkUpdate() {
                 <div className="space-y-2">
                   {evidenceState.items.map((ev) => (
                     <div key={ev.id} className="flex items-center justify-between rounded-xl border border-slate-200 p-2.5 text-xs">
-                      <span className="truncate font-semibold text-slate-800">{ev.filename || ev.file_name || `File #${ev.id}`}</span>
+                      <span className="truncate font-semibold text-slate-800">{ev.original_name || ev.filename || ev.file_name || `File #${ev.id}`}</span>
                       <button
                         type="button"
                         onClick={() => handleDownloadEvidence(ev)}

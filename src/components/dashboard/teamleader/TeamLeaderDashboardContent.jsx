@@ -5,7 +5,6 @@ import { projectsApi, timesheetApi } from '../../../services/api/index.js'
 import usePendingLeaveRequests from '../../../hooks/usePendingLeaveRequests.js'
 import AttendanceTodayCard from './cards/AttendanceTodayCard.jsx'
 import PendingLeaveRequestCard from './cards/PendingLeaveRequestCard.jsx'
-import PendingWorkUpdatesCard from './cards/PendingWorkUpdatesCard.jsx'
 import ActiveProjectsCard from './cards/ActiveProjectsCard.jsx'
 import TeamPerformanceCard from './cards/TeamPerformanceCard.jsx'
 import UpcomingTeamEventsCard from './cards/UpcomingTeamEventsCard.jsx'
@@ -228,10 +227,9 @@ function TeamLeaderDashboardContent() {
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-4 gap-6 max-[1220px]:grid-cols-2 max-[760px]:grid-cols-1">
+      <div className="grid grid-cols-3 gap-6 max-[1220px]:grid-cols-2 max-[760px]:grid-cols-1">
         <AttendanceTodayCard />
         <PendingLeaveRequestCard totalCount={totalCount} loading={loading} />
-        <PendingWorkUpdatesCard />
         <ActiveProjectsCard />
       </div>
 
@@ -287,7 +285,7 @@ function TeamLeaderDashboardContent() {
                       {p.staffingMode === 'SOLO' ? 'Solo Contributor' : 'Standard Team'}
                     </span>
                     <span>•</span>
-                    <span className="text-[11px]">Due: {p.dueDate || '30/12/2026'}</span>
+                    <span className="text-[11px]">Due: {p.dueDate || p.due_date || '—'}</span>
                   </div>
                 </div>
 

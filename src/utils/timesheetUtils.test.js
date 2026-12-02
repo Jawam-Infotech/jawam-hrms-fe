@@ -3,6 +3,8 @@ import {
   combineDateAndTime,
   calculateMinutesFromInstants,
   calculateMinutesFromTimeStrings,
+  formatInstantRange,
+  formatInstantTime,
   formatMinutes,
   getTimePartsInTimezone,
   getTimesheetErrorMessage,
@@ -83,5 +85,19 @@ describe('timesheetUtils', () => {
     expect(
       getTimesheetErrorMessage({ response: { data: { code: 'not_pending', detail: 'raw' } } })
     ).toContain('no longer in pending status')
+  })
+
+  it('parses timezone-aware ISO timestamps with six microsecond fractional digits (+05:30)', () => {
+    const startIso = '2026-12-01T15:30:45.123456+05:30'
+    const endIso = '2026-12-01T17:45:10.654321+05:30'
+
+    expect(getTimePartsInTimezone(startIso, 'Asia/Kolkata')).toEqual({
+      hour: 15,
+      minute: 30,
+      hhmm: '15:30',
+    })
+    expect(formatInstantTime(startIso, 'Asia/Kolkata')).toContain('3:30')
+    expect(formatInstantRange(startIso, endIso, 'Asia/Kolkata')).toContain('5:45')
+    expect(calculateMinutesFromInstants(startIso, endIso)).toBe(134)
   })
 })

@@ -208,7 +208,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = ev.filename || ev.file_name || `evidence-${ev.id}`
+      a.download = ev.original_name || ev.filename || ev.file_name || `evidence-${ev.id}`
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -381,7 +381,13 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
             directives.map((dir) => {
               const st = String(dir.status || '').toUpperCase()
               const isOverdue = overdueDirectiveIds.includes(dir.id)
-              const completionId = dir.latest_completion_id || dir.completion_id || dir.completion_requests?.[0]?.id
+              const completionId =
+                dir.completion_request?.id ??
+                dir.completion_request_id ??
+                dir.latest_completion_id ??
+                dir.completion_id ??
+                dir.latest_completion?.id ??
+                dir.completion_requests?.[0]?.id
               return (
                 <div
                   key={dir.id}
@@ -784,7 +790,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
               <div className="space-y-2">
                 {evidenceState.items.map((ev) => (
                   <div key={ev.id} className="flex items-center justify-between rounded-xl border border-slate-200 p-2.5 text-xs">
-                    <span className="truncate font-semibold text-slate-800">{ev.filename || ev.file_name || `File #${ev.id}`}</span>
+                    <span className="truncate font-semibold text-slate-800">{ev.original_name || ev.filename || ev.file_name || `File #${ev.id}`}</span>
                     <button
                       type="button"
                       onClick={() => handleDownloadEvidence(ev)}

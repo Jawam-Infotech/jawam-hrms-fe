@@ -34,20 +34,28 @@ describe('hrOpsApi service (C-01)', () => {
     await hrOpsApi.actOnDirective(9, 'accept')
     expect(api.post).toHaveBeenCalledWith('hr-ops/directives/9/accept/')
 
-    api.post.mockResolvedValue({ data: { status: 'COMPLETED' } })
+    api.post.mockResolvedValue({ data: { status: 'COMPLETED', completion_request: { id: 55 } } })
     const fakeFile = new File(['proof'], 'proof.pdf', { type: 'application/pdf' })
-    await hrOpsApi.requestDirectiveCompletion(9, { summary: 'Done', files: [fakeFile] })
+    const compRes = await hrOpsApi.requestDirectiveCompletion(9, { summary: 'Done', files: [fakeFile] })
     expect(api.post).toHaveBeenCalledWith(
       'hr-ops/directives/9/completion-request/',
       expect.any(FormData),
       { headers: { 'Content-Type': 'multipart/form-data' } }
     )
+    expect(compRes.completion_request.id).toBe(55)
   })
 
   it('evidence, blockers, work updates, and ceo workload call verified routes', async () => {
-    api.get.mockResolvedValue({ data: [{ id: 1, filename: 'proof.pdf' }] })
-    await hrOpsApi.getCompletionEvidence(12)
-    expect(api.get).toHaveBeenCalledWith('hr-ops/completions/12/evidence/')
+    api.get.mockResolvedValue({ data: [{ id: 1, original_name: 'proof.pdf' }] })
+    const evidenceList = await hrOpsApi.getCompletionEvidence(55)
+    expect(api.get).toHaveBeenCalledWith('hr-ops/completions/55/evidence/')
+    expect(evidenceList[0].original_name).toBe('proof.pdf')
+
+    const blob = new Blob(['binary'], { type: 'application/pdf' })
+    api.get.mockResolvedValue({ data: blob })
+    const downloaded = await hrOpsApi.downloadEvidence(1)
+    expect(api.get).toHaveBeenCalledWith('hr-ops/evidence/1/download/', { responseType: 'blob' })
+    expect(downloaded).toBe(blob)
 
     api.post.mockResolvedValue({ data: { date: '2026-11-10', late: false } })
     await hrOpsApi.amendWorkUpdate({ date: '2026-11-10', today_summary: 'Amended' })

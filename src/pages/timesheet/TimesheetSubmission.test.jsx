@@ -638,4 +638,107 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
       expect(timesheetApi.decideReconciliation).toHaveBeenCalledWith(14, { action: 'APPROVE', reason: '' })
     })
   })
+
+  it('renders TL approval queue segment description when provided by backend', async () => {
+    timesheetApi.getApprovalQueue.mockResolvedValue([
+      {
+        id: 88,
+        employee_id: 101,
+        employee_name: 'Dev Rohan',
+        date: '2026-11-26',
+        version: 1,
+        status: 'SUBMITTED',
+        total_minutes: 120,
+        segments: [
+          {
+            id: 501,
+            start_at: '2026-11-26T09:00:00.123456+05:30',
+            end_at: '2026-11-26T11:00:00.123456+05:30',
+            duration_minutes: 120,
+            category: 'PROJECT',
+            project_name: 'Core System',
+            task_name: 'Queue Contract',
+            description: 'Added queue segment description field verification',
+          },
+        ],
+      },
+    ])
+
+    renderTimesheet(mockTL)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Approvals Queue/i })).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Approvals Queue/i }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /View Details/i })).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /View Details/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Added queue segment description field verification')).toBeDefined()
+    })
+  })
+
+  it('prevents stale post-submit day-view refresh from overwriting a newly selected date', async () => {
+    let resolveStalePostSubmitDayView
+    const nov25Day = {
+      date: '2026-11-25',
+      total_minutes: 60,
+      budget: null,
+      segments: [
+        {
+          session_id: 901,
+          start_at: '2026-11-25T10:00:00+05:30',
+          end_at: '2026-11-25T11:00:00+05:30',
+          duration_minutes: 60,
+          category: 'PROJECT',
+          project_name: 'Nov 25 Project',
+          task_name: 'Nov 25 Task',
+          description: 'Nov 25 session',
+        },
+      ],
+    }
+
+    timesheetApi.getDayView.mockImplementation((dateStr) => {
+      if (dateStr === '2026-11-25') {
+        return Promise.resolve(nov25Day)
+      }
+      if (timesheetApi.submitDay.mock.calls.length > 0) {
+        return new Promise((resolve) => {
+          resolveStalePostSubmitDayView = resolve
+        })
+      }
+      return Promise.resolve(sampleDayWithSessions)
+    })
+    timesheetApi.submitDay.mockResolvedValue({ id: 77, date: '2026-11-26', status: 'SUBMITTED' })
+
+    renderTimesheet(mockEmployee)
+
+    await waitFor(() => {
+      expect(screen.getByText('Core System')).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Submit Day's Timesheet/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.submitDay).toHaveBeenCalledWith('2026-11-26')
+    })
+
+    // User switches to 2026-11-25 while post-submit refresh for 2026-11-26 is still pending
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Nov 25 Project')).toBeDefined()
+    })
+
+    // Resolve stale 2026-11-26 response AFTER 2026-11-25 has loaded
+    resolveStalePostSubmitDayView(sampleDayWithSessions)
+
+    await waitFor(() => {
+      expect(screen.getByText('Nov 25 Project')).toBeDefined()
+      expect(screen.queryByText('Core System')).toBeNull()
+    })
+  })
 })

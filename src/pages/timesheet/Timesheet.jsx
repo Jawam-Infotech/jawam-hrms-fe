@@ -671,31 +671,40 @@ export default function Timesheet() {
       return
     }
 
+    const submittedDate = selectedDate
+    const reqSeq = ++dayRequestSeqRef.current
     setIsSubmittingDay(true)
     setSubmissionFeedback(null)
     try {
-      const sub = await timesheetApi.submitDay(selectedDate)
+      const sub = await timesheetApi.submitDay(submittedDate)
+      if (reqSeq !== dayRequestSeqRef.current) return
       setCurrentSubmission(sub)
       setSubmissionFeedback({ type: 'success', message: 'Timesheet submitted successfully for reporting TL review.' })
       try {
         const [dayData, subs] = await Promise.all([
-          timesheetApi.getDayView(selectedDate),
-          timesheetApi.getOwnSubmissions(selectedDate).catch(() => []),
+          timesheetApi.getDayView(submittedDate),
+          timesheetApi.getOwnSubmissions(submittedDate).catch(() => []),
         ])
+        if (reqSeq !== dayRequestSeqRef.current) return
         if (dayData) setDayViewData(dayData)
         const subList = Array.isArray(subs) ? subs : (subs?.results || [])
         const latestSub = subList.length > 0 ? subList[subList.length - 1] : sub
         setCurrentSubmission(latestSub)
       } catch (e) {
-        console.warn('Could not refresh day view after submission', e)
+        if (reqSeq === dayRequestSeqRef.current) {
+          console.warn('Could not refresh day view after submission', e)
+        }
       }
     } catch (err) {
+      if (reqSeq !== dayRequestSeqRef.current) return
       setSubmissionFeedback({
         type: 'error',
         message: getTimesheetErrorMessage(err, 'Failed to submit timesheet.'),
       })
     } finally {
-      setIsSubmittingDay(false)
+      if (reqSeq === dayRequestSeqRef.current) {
+        setIsSubmittingDay(false)
+      }
     }
   }
 
@@ -942,7 +951,7 @@ export default function Timesheet() {
             <div>
               <p className="font-bold text-amber-950">Informational Notice: Over Budget</p>
               <p className="mt-0.5 text-amber-800">
-                Logged timesheet hours ({formatMinutes(dayViewData.budget.logged_minutes ?? dayViewData.total_minutes)}) exceed your attendance productive-hours budget ({formatMinutes(dayViewData.budget.budget_minutes || dayViewData.budget.productive_budget_minutes || 0)}). Informational notice only — submission is not blocked.
+                Logged timesheet hours ({formatMinutes(dayViewData.budget.logged_minutes ?? dayViewData.total_minutes)}) exceed your attendance productive-hours budget ({formatMinutes(dayViewData.budget.budget_minutes ?? 0)}). Informational notice only — submission is not blocked.
               </p>
             </div>
           </div>
