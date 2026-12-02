@@ -190,10 +190,35 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
     })
   })
 
-  it('preserves completion_request ID on completion-request POST and uses original_name for evidence download', async () => {
+  it('reads dir.latest_completion_request?.id after completion-request reload and uses original_name for evidence download', async () => {
+    hrOpsApi.getDirectives
+      .mockResolvedValueOnce([
+        {
+          id: 9,
+          title: 'Complete Q4 Audit',
+          domain: 'HR',
+          priority: 'HIGH',
+          status: 'ASSIGNED',
+          guidance: 'Finalize all records',
+          due_date: '2026-12-15',
+          latest_completion_request: null,
+        },
+      ])
+      .mockResolvedValue([
+        {
+          id: 9,
+          title: 'Complete Q4 Audit',
+          domain: 'HR',
+          priority: 'HIGH',
+          status: 'IN_PROGRESS',
+          guidance: 'Finalize all records',
+          due_date: '2026-12-15',
+          latest_completion_request: { id: 55 },
+        },
+      ])
     hrOpsApi.requestDirectiveCompletion.mockResolvedValue({
-      completion_request: { id: 55 },
-      status: 'IN_PROGRESS',
+      id: 55,
+      status: 'PENDING',
     })
     hrOpsApi.getCompletionEvidence.mockResolvedValue([
       { id: 12, original_name: 'q4-audit-proof.pdf' },
@@ -206,13 +231,13 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
     window.URL.createObjectURL = vi.fn(() => 'blob:mock-url')
     window.URL.revokeObjectURL = vi.fn()
 
-    render(<WorkUpdate />)
+    const { unmount } = render(<WorkUpdate />)
 
     await waitFor(() => {
       expect(screen.getByText('Complete Q4 Audit')).toBeDefined()
     })
 
-    // Before completion-request, no Evidence button exists (no completion ID yet)
+    // Before completion-request, no Evidence button exists
     expect(screen.queryByRole('button', { name: 'Evidence' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Request Completion' }))
@@ -220,6 +245,13 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
 
     await waitFor(() => {
       expect(hrOpsApi.requestDirectiveCompletion).toHaveBeenCalledWith(9, { summary: '', files: [] })
+      expect(screen.getByRole('button', { name: 'Evidence' })).toBeDefined()
+    })
+
+    // Simulate full page reload: fresh render reads dir.latest_completion_request?.id from GET /hr-ops/directives/
+    unmount()
+    render(<WorkUpdate />)
+    await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Evidence' })).toBeDefined()
     })
 

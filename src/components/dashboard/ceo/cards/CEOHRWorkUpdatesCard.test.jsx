@@ -38,18 +38,25 @@ describe('CEOHRWorkUpdatesCard (C-01 & Active Directive Count)', () => {
     hrOpsApi.getCEOWorkload.mockResolvedValue([])
   })
 
-  it('aligns Active directive count with the 4 backend active statuses (excludes REOPENED) and downloads evidence using original_name', async () => {
+  it('aligns Active directive count with the 4 backend active statuses (excludes REOPENED) and loads/downloads evidence after reload via latest_completion_request.id', async () => {
     hrOpsApi.getDirectives.mockResolvedValue([
-      { id: 1, title: 'D1', status: 'ASSIGNED' },
-      { id: 2, title: 'D2', status: 'ACCEPTED' },
-      { id: 3, title: 'D3', status: 'IN_PROGRESS', completion_request: { id: 77 } },
-      { id: 4, title: 'D4', status: 'CLARIFICATION_REQUESTED' },
-      { id: 5, title: 'D5', status: 'REOPENED' },
-      { id: 6, title: 'D6', status: 'COMPLETED' },
+      { id: 1, title: 'D1', status: 'ASSIGNED', latest_completion_request: null },
+      { id: 2, title: 'D2', status: 'ACCEPTED', latest_completion_request: null },
+      { id: 3, title: 'D3', status: 'IN_PROGRESS', latest_completion_request: { id: 77 } },
+      { id: 4, title: 'D4', status: 'CLARIFICATION_REQUESTED', latest_completion_request: null },
+      { id: 5, title: 'D5', status: 'REOPENED', latest_completion_request: null },
+      { id: 6, title: 'D6', status: 'COMPLETED', latest_completion_request: null },
     ])
     hrOpsApi.getCompletionEvidence.mockResolvedValue([
       { id: 91, original_name: 'ceo-evidence-file.pdf' },
     ])
+    const blob = new Blob(['ceo-proof'], { type: 'application/pdf' })
+    hrOpsApi.downloadEvidence.mockResolvedValue(blob)
+
+    const origCreateObjectURL = window.URL.createObjectURL
+    const origRevokeObjectURL = window.URL.revokeObjectURL
+    window.URL.createObjectURL = vi.fn(() => 'blob:ceo-url')
+    window.URL.revokeObjectURL = vi.fn()
 
     render(<CEOHRWorkUpdatesCard />)
 
@@ -69,5 +76,16 @@ describe('CEOHRWorkUpdatesCard (C-01 & Active Directive Count)', () => {
       expect(hrOpsApi.getCompletionEvidence).toHaveBeenCalledWith(77)
       expect(screen.getByText('ceo-evidence-file.pdf')).toBeDefined()
     })
+
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+    await waitFor(() => {
+      expect(hrOpsApi.downloadEvidence).toHaveBeenCalledWith(91)
+      expect(anchorClickSpy).toHaveBeenCalled()
+    })
+
+    anchorClickSpy.mockRestore()
+    window.URL.createObjectURL = origCreateObjectURL
+    window.URL.revokeObjectURL = origRevokeObjectURL
   })
 })

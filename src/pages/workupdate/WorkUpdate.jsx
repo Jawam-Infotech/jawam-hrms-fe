@@ -82,9 +82,6 @@ function WorkUpdate() {
   const [completionFiles, setCompletionFiles] = useState([])
   const [isActingDirective, setIsActingDirective] = useState(false)
 
-  // Preserved completion request IDs per directive from completion-request POST responses
-  const [completionIdsByDirective, setCompletionIdsByDirective] = useState({})
-
   // Evidence viewer modal
   const [evidenceState, setEvidenceState] = useState(null) // { completionId, items, loading, error }
 
@@ -345,24 +342,10 @@ function WorkUpdate() {
         await hrOpsApi.actOnDirective(directive.id, 'cancel-request', { reason: directiveInputText.trim() })
         showSuccess(`Cancellation request submitted for "${directive.title}".`)
       } else if (action === 'completion-request') {
-        const res = await hrOpsApi.requestDirectiveCompletion(directive.id, {
+        await hrOpsApi.requestDirectiveCompletion(directive.id, {
           summary: directiveInputText.trim(),
           files: completionFiles,
         })
-        const completionReqId =
-          res?.completion_request?.id ??
-          res?.completion_request_id ??
-          res?.completion_id ??
-          res?.latest_completion_id ??
-          ((res?.directive != null || res?.directive_id != null || res?.summary !== undefined || (res?.id != null && res.id !== directive.id))
-            ? res?.id
-            : null)
-        if (completionReqId != null) {
-          setCompletionIdsByDirective((prev) => ({
-            ...prev,
-            [directive.id]: completionReqId,
-          }))
-        }
         showSuccess(`Completion request submitted for "${directive.title}".`)
       }
       setDirectiveModal(null)
@@ -538,14 +521,7 @@ function WorkUpdate() {
             ) : (
               directives.map((dir) => {
                 const st = String(dir.status || '').toUpperCase()
-                const completionId =
-                  dir.completion_request?.id ??
-                  dir.completion_request_id ??
-                  dir.latest_completion_id ??
-                  dir.completion_id ??
-                  dir.latest_completion?.id ??
-                  dir.completion_requests?.[0]?.id ??
-                  completionIdsByDirective[dir.id]
+                const completionId = dir.latest_completion_request?.id
                 return (
                   <div key={dir.id} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

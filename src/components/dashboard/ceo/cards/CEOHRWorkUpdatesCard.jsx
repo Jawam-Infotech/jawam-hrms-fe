@@ -381,13 +381,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
             directives.map((dir) => {
               const st = String(dir.status || '').toUpperCase()
               const isOverdue = overdueDirectiveIds.includes(dir.id)
-              const completionId =
-                dir.completion_request?.id ??
-                dir.completion_request_id ??
-                dir.latest_completion_id ??
-                dir.completion_id ??
-                dir.latest_completion?.id ??
-                dir.completion_requests?.[0]?.id
+              const completionId = dir.latest_completion_request?.id
               return (
                 <div
                   key={dir.id}
