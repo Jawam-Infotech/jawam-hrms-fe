@@ -16,7 +16,7 @@ vi.mock('../../services/api/index.js', () => ({
     getTasks: vi.fn(),
   },
   timesheetApi: {
-    getCurrentDate: vi.fn(),
+    getEmployeeDashboard: vi.fn(),
     getDayView: vi.fn(),
     getWeeklySummary: vi.fn(),
     createSession: vi.fn(),
@@ -24,8 +24,26 @@ vi.mock('../../services/api/index.js', () => ({
     submitDay: vi.fn(),
     getOwnSubmissions: vi.fn(),
     getApprovalQueue: vi.fn(),
+    getCorrections: vi.fn(),
+    getReconciliations: vi.fn(),
     decideSubmission: vi.fn(),
+    decideCorrection: vi.fn(),
+    decideReconciliation: vi.fn(),
+    proposeDesignation: vi.fn(),
+    confirmDesignation: vi.fn(),
+    getDesignations: vi.fn(),
+    getMissingManagerFlags: vi.fn(),
+    resolveMissingManagerFlag: vi.fn(),
   },
+}))
+
+vi.mock('../../services/api/employee.api.js', () => ({
+  getEmployees: vi.fn().mockResolvedValue({
+    results: [
+      { id: 21, name: 'Emp Arjun', role: 'EMPLOYEE' },
+      { id: 25, name: 'Lead Kavita', role: 'TL' },
+    ],
+  }),
 }))
 
 import { projectsApi, timesheetApi } from '../../services/api/index.js'
@@ -107,13 +125,17 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    timesheetApi.getCurrentDate.mockResolvedValue({ date: '2026-11-26' })
+    timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-26' })
     projectsApi.getProjects.mockResolvedValue({ results: [] })
     projectsApi.getTasks.mockResolvedValue({ results: [] })
     timesheetApi.getDayView.mockResolvedValue(sampleDayWithSessions)
     timesheetApi.getWeeklySummary.mockResolvedValue({ total_minutes: 480, target_minutes: 2400 })
     timesheetApi.getOwnSubmissions.mockResolvedValue([])
     timesheetApi.getApprovalQueue.mockResolvedValue(sampleApprovalQueue)
+    timesheetApi.getCorrections.mockResolvedValue([])
+    timesheetApi.getReconciliations.mockResolvedValue([])
+    timesheetApi.getDesignations.mockResolvedValue([])
+    timesheetApi.getMissingManagerFlags.mockResolvedValue([])
   })
 
   function renderTimesheet(user = mockEmployee) {
@@ -348,6 +370,272 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
 
     await waitFor(() => {
       expect(timesheetApi.decideSubmission).toHaveBeenCalledWith(88, { action: 'APPROVE' })
+    })
+  })
+
+  it('uses distinct composite keys for same-ID submission and correction items and renders change_type badges (H-08, M-06)', async () => {
+    timesheetApi.getApprovalQueue.mockResolvedValue([
+      {
+        id: 1,
+        employee_id: 101,
+        employee_name: 'Dev Rohan',
+        date: '2026-11-26',
+        version: 1,
+        status: 'SUBMITTED',
+        total_minutes: 120,
+        segments: [
+          {
+            id: 10,
+            project_name: 'Submission Project',
+            task_name: 'Submission Task',
+            start_at: '2026-11-26T09:00:00+05:30',
+            end_at: '2026-11-26T11:00:00+05:30',
+            duration_minutes: 120,
+          },
+        ],
+      },
+    ])
+    timesheetApi.getCorrections.mockResolvedValue([
+      {
+        id: 1,
+        employee_id: 102,
+        employee_name: 'Dev Meera',
+        date: '2026-11-26',
+        status: 'PENDING',
+        reason: 'Adjusted deployment time',
+        entries: [
+          {
+            id: 20,
+            change_type: 'CHANGED',
+            project_name: 'Correction Project',
+            task_name: 'Correction Task',
+            start_at: '2026-11-26T12:00:00+05:30',
+            end_at: '2026-11-26T14:00:00+05:30',
+          },
+        ],
+      },
+    ])
+
+    renderTimesheet(mockTL)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Approvals Queue/i })).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Approvals Queue/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Dev Rohan')).toBeDefined()
+      expect(screen.getByText('Dev Meera')).toBeDefined()
+    })
+
+    // Expand only the first card (Submission #1) -> Correction #1 must remain collapsed!
+    const viewDetailsButtons = screen.getAllByRole('button', { name: /View Details/i })
+    fireEvent.click(viewDetailsButtons[0])
+
+    await waitFor(() => {
+      expect(screen.getByText('Submission Project')).toBeDefined()
+      expect(screen.queryByText('Correction Project')).toBeNull()
+    })
+
+    // Now expand Correction #1 and verify change_type badge renders
+    fireEvent.click(screen.getByRole('button', { name: /View Details/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Correction Project')).toBeDefined()
+      expect(screen.getByText('CHANGED')).toBeDefined()
+    })
+  })
+
+  it('allows TL to decide pending reconciliations and hides reconciliation decisions from CEO (H-05)', async () => {
+    timesheetApi.getApprovalQueue.mockResolvedValue([])
+    timesheetApi.getReconciliations.mockResolvedValue([
+      {
+        id: 4,
+        employee_id: 21,
+        local_date: '2026-11-10',
+        discrepancy_flag_id: 12,
+        status: 'PENDING',
+        reason: 'Checked out late for production hotfix',
+      },
+    ])
+    timesheetApi.decideReconciliation.mockResolvedValue({ id: 4, status: 'APPROVED' })
+
+    renderTimesheet(mockTL)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Approvals Queue/i })).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Approvals Queue/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/Pending Reconciliation Requests \(1\)/i)).toBeDefined()
+      expect(screen.getByText('Emp Arjun')).toBeDefined()
+      expect(screen.getByRole('button', { name: /Approve Reconciliation/i })).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve Reconciliation/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.decideReconciliation).toHaveBeenCalledWith(4, { action: 'APPROVE', reason: '' })
+    })
+  })
+
+  it('allows HR to propose designations and CEO to confirm designation & resolve missing manager flag (H-07)', async () => {
+    timesheetApi.proposeDesignation.mockResolvedValue({
+      id: 3,
+      subject_employee_id: 21,
+      designee_id: 25,
+      status: 'PROPOSED',
+    })
+    timesheetApi.confirmDesignation.mockResolvedValue({
+      id: 3,
+      subject_employee_id: 21,
+      designee_id: 25,
+      status: 'CONFIRMED',
+    })
+    timesheetApi.getMissingManagerFlags.mockResolvedValue([
+      {
+        id: 7,
+        employee_id: 21,
+        detected_at: '2026-11-10T03:30:00+00:00',
+        resolved_at: null,
+        resolution_note: '',
+      },
+    ])
+    timesheetApi.resolveMissingManagerFlag.mockResolvedValue({ id: 7, resolved_at: '2026-12-01T10:00:00Z' })
+
+    // 1. HR proposes designation
+    const { unmount } = renderTimesheet(mockHR)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Governance/i })).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Governance/i }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Subject Employee')).toBeDefined()
+    })
+
+    fireEvent.change(screen.getByLabelText('Subject Employee'), { target: { value: '21' } })
+    fireEvent.change(screen.getByLabelText('Designee Reviewer'), { target: { value: '25' } })
+    fireEvent.click(screen.getByRole('button', { name: /Propose Designation/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.proposeDesignation).toHaveBeenCalledWith({
+        subject_employee_id: 21,
+        designee_id: 25,
+      })
+      expect(screen.getByText(/Designation #3 proposed/i)).toBeDefined()
+    })
+
+    unmount()
+
+    // 2. CEO confirms designation by ID and resolves missing manager flag
+    renderTimesheet(mockCEO)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Governance/i })).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Governance/i }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Designation ID')).toBeDefined()
+    })
+
+    fireEvent.change(screen.getByLabelText('Designation ID'), { target: { value: '3' } })
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Designation/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.confirmDesignation).toHaveBeenCalledWith(3)
+      expect(screen.getByText(/Designation #3 confirmed/i)).toBeDefined()
+    })
+
+    fireEvent.change(screen.getByLabelText('New reporting manager for flag 7'), { target: { value: '25' } })
+    fireEvent.click(screen.getByRole('button', { name: /Assign & Resolve/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.resolveMissingManagerFlag).toHaveBeenCalledWith(7, {
+        new_reporting_manager_id: 25,
+        note: '',
+      })
+    })
+  })
+
+  it('lists designations via GET, supports CEO one-click confirm, displays flag employee_name, and enables Approvals Queue for non-TL designee reviewers', async () => {
+    timesheetApi.getDesignations.mockResolvedValue([
+      {
+        id: 8,
+        subject_employee_id: 21,
+        designee_id: 25,
+        status: 'PROPOSED',
+        created_at: '2026-12-01T15:30:45.123456+05:30',
+        confirmed_at: null,
+      },
+    ])
+    timesheetApi.getMissingManagerFlags.mockResolvedValue([
+      {
+        id: 9,
+        employee_id: 999,
+        employee_name: 'Direct Report Neha',
+        detected_at: '2026-12-01T15:30:45.123456+05:30',
+        resolved_at: null,
+        resolution_note: '',
+      },
+    ])
+    timesheetApi.confirmDesignation.mockResolvedValue({ id: 8, status: 'CONFIRMED' })
+
+    const { unmount } = renderTimesheet(mockCEO)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Governance/i })).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Governance/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.getDesignations).toHaveBeenCalled()
+      expect(screen.getByText('Designation #8')).toBeDefined()
+      expect(screen.getByText('Direct Report Neha')).toBeDefined()
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => {
+      expect(timesheetApi.confirmDesignation).toHaveBeenCalledWith(8)
+    })
+
+    unmount()
+
+    // Non-TL confirmed employee designee sees Approvals Queue when backend returns another employee's pending reconciliation
+    timesheetApi.getApprovalQueue.mockResolvedValue([])
+    timesheetApi.getReconciliations.mockResolvedValue([
+      {
+        id: 14,
+        employee_id: 999,
+        employee_name: 'Direct Report Neha',
+        local_date: '2026-12-01',
+        discrepancy_flag_id: 19,
+        status: 'PENDING',
+        reason: 'Approved attendance adjustment check',
+        requested_at: '2026-12-01T15:30:45.123456+05:30',
+        decided_at: null,
+      },
+    ])
+    timesheetApi.decideReconciliation.mockResolvedValue({ id: 14, status: 'APPROVED' })
+
+    renderTimesheet(mockEmployee)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Approvals Queue/i })).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Approvals Queue/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/Pending Reconciliation Requests \(1\)/i)).toBeDefined()
+      expect(screen.getByText('Direct Report Neha')).toBeDefined()
+      expect(screen.getByText(/Requested:/i)).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve Reconciliation/i }))
+    await waitFor(() => {
+      expect(timesheetApi.decideReconciliation).toHaveBeenCalledWith(14, { action: 'APPROVE', reason: '' })
     })
   })
 })

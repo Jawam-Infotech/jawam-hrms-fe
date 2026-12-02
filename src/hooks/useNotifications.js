@@ -97,14 +97,6 @@ function useNotifications() {
         setUnreadCount((currentCount) =>
           Math.max(0, currentCount - 1)
         )
-
-        try {
-          const stored = JSON.parse(localStorage.getItem('jawam_custom_notifications_v1') || '[]')
-          const updated = stored.map((n) => (n.id === notificationId ? { ...n, is_read: true } : n))
-          localStorage.setItem('jawam_custom_notifications_v1', JSON.stringify(updated))
-        } catch (e) {
-          console.error('Error updating custom notification', e)
-        }
       } catch (err) {
         console.error(
           'Failed to mark notification as read:',
@@ -119,7 +111,7 @@ function useNotifications() {
     try {
       setIsMarkingAllRead(true)
 
-      await markAllNotificationsAsRead().catch(() => {})
+      await markAllNotificationsAsRead()
 
       setNotifications((currentNotifications) =>
         currentNotifications.map((notification) => ({
@@ -129,14 +121,6 @@ function useNotifications() {
       )
 
       setUnreadCount(0)
-
-      try {
-        const stored = JSON.parse(localStorage.getItem('jawam_custom_notifications_v1') || '[]')
-        const updated = stored.map((n) => ({ ...n, is_read: true }))
-        localStorage.setItem('jawam_custom_notifications_v1', JSON.stringify(updated))
-      } catch (e) {
-        console.error('Error marking custom notifications as read', e)
-      }
     } catch (err) {
       console.error(
         'Failed to mark all notifications as read:',
@@ -152,19 +136,13 @@ function useNotifications() {
     try {
       setDeletingNotificationId(notificationId)
       const notification = notifications.find((item) => item.id === notificationId)
-      await deleteNotification(notificationId).catch(() => {})
+      await deleteNotification(notificationId)
       setNotifications((current) => current.filter((item) => item.id !== notificationId))
       if (!notification?.is_read) {
         setUnreadCount((current) => Math.max(0, current - 1))
       }
-
-      try {
-        const stored = JSON.parse(localStorage.getItem('jawam_custom_notifications_v1') || '[]')
-        const updated = stored.filter((n) => n.id !== notificationId)
-        localStorage.setItem('jawam_custom_notifications_v1', JSON.stringify(updated))
-      } catch (e) {
-        console.error('Error removing custom notification', e)
-      }
+    } catch (err) {
+      console.error('Failed to remove notification:', err)
     } finally {
       setDeletingNotificationId(null)
     }
@@ -174,15 +152,11 @@ function useNotifications() {
     if (isClearingAll) return
     try {
       setIsClearingAll(true)
-      await clearAllNotifications().catch(() => {})
+      await clearAllNotifications()
       setNotifications([])
       setUnreadCount(0)
-
-      try {
-        localStorage.removeItem('jawam_custom_notifications_v1')
-      } catch (e) {
-        console.error('Error clearing custom notifications', e)
-      }
+    } catch (err) {
+      console.error('Failed to clear notifications:', err)
     } finally {
       setIsClearingAll(false)
     }

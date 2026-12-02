@@ -1,6 +1,7 @@
-import { useContext, useState, useEffect, useMemo } from 'react'
+import { useContext, useState, useEffect, useMemo, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { UserContext } from '../../../context/UserContext.jsx'
+import { projectsApi, timesheetApi } from '../../../services/api/index.js'
 import usePendingLeaveRequests from '../../../hooks/usePendingLeaveRequests.js'
 import AttendanceTodayCard from './cards/AttendanceTodayCard.jsx'
 import PendingLeaveRequestCard from './cards/PendingLeaveRequestCard.jsx'
@@ -12,85 +13,80 @@ import UpcomingDeadlinesCard from './cards/UpcomingDeadlinesCard.jsx'
 import TeamLeaderTodaysTasksCard from './cards/TeamLeaderTodaysTasksCard.jsx'
 import LeaveRequestCard from './cards/LeaveRequestCard.jsx'
 
-const PROJECTS_STORAGE_KEY = 'jawam_projects_state_v1'
-const TL_REQUESTS_KEY = 'jawam_tl_project_requests_v1'
-const TL_APPROVED_ALERT_KEY = 'jawam_tl_latest_approved_project_v1'
-
 function TeamLeaderDashboardContent() {
   const navigate = useNavigate()
   const { user } = useContext(UserContext)
   const { requests, totalCount, loading } = usePendingLeaveRequests()
 
-  const [projects, setProjects] = useState(() => {
-    try {
-      const saved = localStorage.getItem(PROJECTS_STORAGE_KEY)
-      return saved ? JSON.parse(saved) : []
-    } catch {
-      return []
-    }
+  const [projects, setProjects] = useState([])
+  const [tlDashboard, setTlDashboard] = useState({
+    approval_queue_count: 0,
+    open_correction_requests: 0,
+    project_requests: [],
   })
+  const [dashboardError, setDashboardError] = useState(null)
+  const [reloadTick, setReloadTick] = useState(0)
 
-  const [hasPendingRequest, setHasPendingRequest] = useState(() => {
-    try {
-      const saved = localStorage.getItem(TL_REQUESTS_KEY)
-      if (saved) {
-        const list = JSON.parse(saved)
-        return Array.isArray(list) && list.some((r) => r.status === 'PENDING_CEO_APPROVAL')
-      }
-    } catch {
-      return false
-    }
-    return false
-  })
-
-  const [approvedAlert, setApprovedAlert] = useState(() => {
-    try {
-      const saved = localStorage.getItem(TL_APPROVED_ALERT_KEY)
-      return saved ? JSON.parse(saved) : null
-    } catch {
-      return null
-    }
-  })
-
-  // Synchronize on storage / window focus
-  useEffect(() => {
-    const handleSync = () => {
-      try {
-        const savedProjs = localStorage.getItem(PROJECTS_STORAGE_KEY)
-        if (savedProjs) setProjects(JSON.parse(savedProjs))
-
-        const savedReqs = localStorage.getItem(TL_REQUESTS_KEY)
-        if (savedReqs) {
-          const list = JSON.parse(savedReqs)
-          setHasPendingRequest(Array.isArray(list) && list.some((r) => r.status === 'PENDING_CEO_APPROVAL'))
-        } else {
-          setHasPendingRequest(false)
-        }
-
-        const savedAlert = localStorage.getItem(TL_APPROVED_ALERT_KEY)
-        setApprovedAlert(savedAlert ? JSON.parse(savedAlert) : null)
-      } catch (e) {
-        console.error('Error syncing TL dashboard', e)
-      }
-    }
-
-    window.addEventListener('storage', handleSync)
-    window.addEventListener('focus', handleSync)
-    return () => {
-      window.removeEventListener('storage', handleSync)
-      window.removeEventListener('focus', handleSync)
-    }
+  const refreshDashboard = useCallback(() => {
+    setDashboardError(null)
+    setReloadTick((t) => t + 1)
   }, [])
 
+  useEffect(() => {
+    let isMounted = true
+    Promise.all([
+      typeof timesheetApi?.getTLDashboard === 'function'
+        ? timesheetApi.getTLDashboard()
+        : Promise.resolve(null),
+      typeof projectsApi?.getProjects === 'function'
+        ? projectsApi.getProjects().catch(() => ({ results: [] }))
+        : Promise.resolve({ results: [] }),
+    ])
+      .then(([tlRes, projRes]) => {
+        if (!isMounted) return
+        if (tlRes) {
+          setTlDashboard({
+            approval_queue_count: Number(tlRes.approval_queue_count) || 0,
+            open_correction_requests: Number(tlRes.open_correction_requests) || 0,
+            project_requests: Array.isArray(tlRes.project_requests) ? tlRes.project_requests : [],
+          })
+        }
+        const list = projRes?.data?.results || projRes?.results || (Array.isArray(projRes) ? projRes : [])
+        setProjects(list)
+        setDashboardError(null)
+      })
+      .catch((err) => {
+        if (!isMounted) return
+        console.warn('Could not load TL dashboard data:', err)
+        setDashboardError(err?.response?.data?.detail || 'Unable to load TL timesheet dashboard metrics.')
+      })
+
+    return () => {
+      isMounted = false
+    }
+  }, [reloadTick])
+
+  const projectRequests = tlDashboard.project_requests || []
+  const hasPendingRequest = projectRequests.some(
+    (r) => String(r.status || '').toUpperCase() === 'PENDING' || String(r.status || '').toUpperCase() === 'PENDING_CEO_APPROVAL'
+  )
+
   const myTeamProjects = useMemo(() => {
+    const curId = user?.id ? String(user.id) : ''
     const uName = (user?.name || '').trim().toLowerCase()
     return projects.filter((p) => {
       if (p.status === 'ARCHIVED' || p.status === 'CANCELLED') return false
-      if (!uName) return true
-      const isLead = (p.teamLead || '').toLowerCase().includes(uName)
-      const isCreator = (p.createdBy || '').toLowerCase().includes(uName)
-      const isMember = (p.members || []).some((m) => (m.name || '').toLowerCase().includes(uName))
-      return isLead || isCreator || isMember
+      if (typeof p.is_member === 'boolean') return p.is_member
+      const leadId = String(p.team_lead_id || p.teamLeadId || '')
+      if (curId && leadId && leadId === curId) return true
+      const members = Array.isArray(p.members) ? p.members : []
+      if (curId && members.some((m) => String(m.id ?? m.user_id ?? '') === curId)) return true
+      if (!curId && uName) {
+        const isLead = (p.teamLead || p.team_lead_name || '').toLowerCase().includes(uName)
+        const isMember = members.some((m) => (m.name || '').toLowerCase().includes(uName))
+        return isLead || isMember
+      }
+      return members.length === 0
     })
   }, [projects, user])
 
@@ -99,15 +95,6 @@ function TeamLeaderDashboardContent() {
     if (hour < 12) return 'Good morning'
     if (hour < 18) return 'Good afternoon'
     return 'Good evening'
-  }
-
-  const handleDismissApprovedAlert = () => {
-    setApprovedAlert(null)
-    try {
-      localStorage.removeItem(TL_APPROVED_ALERT_KEY)
-    } catch (e) {
-      console.error(e)
-    }
   }
 
   return (
@@ -163,41 +150,82 @@ function TeamLeaderDashboardContent() {
         </div>
       </div>
 
-      {/* CEO Approved Project Announcement Banner */}
-      {approvedAlert && (
-        <div className="flex items-center justify-between rounded-2xl border border-emerald-300 bg-emerald-50 px-6 py-4 text-emerald-950 shadow-sm">
-          <div className="flex items-center gap-4">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-100 text-2xl flex-shrink-0">
-              🎉
-            </div>
-            <div>
-              <p className="text-[16px] font-bold text-emerald-950">
-                Project Approved by CEO!
-              </p>
-              <p className="text-xs text-emerald-800 mt-0.5">
-                CEO Gaurav Pandey accepted your request for <strong className="font-bold">"{approvedAlert.projectName}"</strong>. It is now active on your dashboard and ready in your workspace!
-              </p>
-            </div>
+      {/* TL Timesheet Queue & Project Requests Overview (H-06) */}
+      <div className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div>
+            <h2 className="text-[18px] font-black text-[#111827]">Timesheet Approvals &amp; Project Requests</h2>
+            <p className="text-xs text-[#6b7280] mt-0.5">Live summary from team governance endpoints</p>
           </div>
-          <div className="flex items-center gap-3">
+          {dashboardError && (
             <button
               type="button"
-              onClick={() => navigate('/projects')}
-              className="rounded-full bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-700 transition shadow-sm"
+              onClick={refreshDashboard}
+              className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 transition"
             >
-              Open in Projects Workspace →
+              Retry Dashboard Sync
             </button>
-            <button
-              type="button"
-              onClick={handleDismissApprovedAlert}
-              className="rounded-full p-1.5 text-emerald-700 hover:bg-emerald-100 transition"
-              title="Dismiss"
-            >
-              ✕
-            </button>
-          </div>
+          )}
         </div>
-      )}
+
+        {dashboardError && (
+          <p className="text-xs font-semibold text-red-600">{dashboardError}</p>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => navigate('/timesheet')}
+            className="text-left rounded-2xl border border-blue-200 bg-blue-50/50 p-4 hover:border-blue-400 transition"
+          >
+            <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">Approval Queue</p>
+            <p className="mt-1 text-2xl font-black text-[#111827]">{tlDashboard.approval_queue_count}</p>
+            <p className="mt-1 text-xs font-semibold text-blue-700">Review pending submissions →</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/timesheet')}
+            className="text-left rounded-2xl border border-purple-200 bg-purple-50/50 p-4 hover:border-purple-400 transition"
+          >
+            <p className="text-[11px] font-bold uppercase tracking-wider text-purple-700">Open Correction Requests</p>
+            <p className="mt-1 text-2xl font-black text-[#111827]">{tlDashboard.open_correction_requests}</p>
+            <p className="mt-1 text-xs font-semibold text-purple-700">Inspect corrections →</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigate('/projects')}
+            className="text-left rounded-2xl border border-amber-200 bg-amber-50/50 p-4 hover:border-amber-400 transition"
+          >
+            <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700">Project Requests</p>
+            <p className="mt-1 text-2xl font-black text-[#111827]">{projectRequests.length}</p>
+            <p className="mt-1 text-xs font-semibold text-amber-800">View request status →</p>
+          </button>
+        </div>
+
+        {projectRequests.length > 0 && (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 pt-1">
+            {projectRequests.map((req) => (
+              <div
+                key={req.id}
+                onClick={() => navigate('/projects')}
+                className="cursor-pointer rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 text-xs hover:border-blue-300 transition"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-900 truncate">{req.name || `Request #${req.id}`}</span>
+                  <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-800">
+                    {req.status}
+                  </span>
+                </div>
+                {req.decision_reason && (
+                  <p className="mt-1 text-[11px] text-slate-600 truncate">{req.decision_reason}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Summary Cards */}
       <div className="grid grid-cols-4 gap-6 max-[1220px]:grid-cols-2 max-[760px]:grid-cols-1">

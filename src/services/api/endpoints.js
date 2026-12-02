@@ -298,8 +298,7 @@ export const PROJECT_REQUEST_ENDPOINTS = {
 }
 
 export const TIMESHEET_ENDPOINTS = {
-  // Timezone & Date
-  currentDate: 'company-timezone/current-date/',
+  // Timezone Schedule
   timezoneSchedule: 'company-timezone/schedule/',
 
   // Sessions CRUD
@@ -321,13 +320,15 @@ export const TIMESHEET_ENDPOINTS = {
   corrections: 'timesheet/corrections/',
   correctionById: (id) => `timesheet/corrections/${id}/`,
   correctionDecision: (id) => `timesheet/corrections/${id}/decision/`,
+  correctionWithdraw: (id) => `timesheet/corrections/${id}/withdraw/`,
   discrepancies: 'timesheet/discrepancies/',
   discrepancyFlags: 'timesheet/discrepancy-flags/',
   reconciliations: 'timesheet/reconciliations/',
+  reconciliationDecision: (id) => `timesheet/reconciliations/${id}/decision/`,
 
   // Designations & Missing Manager Flags
-  designationPropose: 'timesheet/designations/propose/',
-  designationConfirm: 'timesheet/designations/confirm/',
+  designations: 'timesheet/designations/',
+  designationConfirm: (id) => `timesheet/designations/${id}/confirm/`,
   missingManagerFlags: 'timesheet/missing-manager-flags/',
   missingManagerResolve: (id) => `timesheet/missing-manager-flags/${id}/resolve/`,
 
@@ -343,14 +344,16 @@ export const COMPANY_SETTINGS_ENDPOINTS = {
 }
 
 export const HR_OPS_ENDPOINTS = {
+  workItems: 'hr-ops/work-items/',
+  workItemById: (id) => `hr-ops/work-items/${id}/`,
+  workItemAction: (id, action) => `hr-ops/work-items/${id}/${action}/`,
   workUpdates: 'hr-ops/work-updates/',
   workUpdateAmend: 'hr-ops/work-updates/amend/',
   directives: 'hr-ops/directives/',
   directiveById: (id) => `hr-ops/directives/${id}/`,
-  directiveActions: (id) => `hr-ops/directives/${id}/actions/`,
-  directiveEvidence: (id) => `hr-ops/directives/${id}/evidence/`,
-  initiatives: 'hr-ops/initiatives/',
-  initiativeById: (id) => `hr-ops/initiatives/${id}/`,
+  directiveAction: (id, action) => `hr-ops/directives/${id}/${action}/`,
+  completionEvidence: (completionId) => `hr-ops/completions/${completionId}/evidence/`,
+  evidenceDownload: (evidenceId) => `hr-ops/evidence/${evidenceId}/download/`,
   ceoWorkload: 'hr-ops/ceo/workload/',
   blockers: 'hr-ops/blockers/',
   blockerResolve: (id) => `hr-ops/blockers/${id}/resolve/`,

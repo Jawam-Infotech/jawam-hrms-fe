@@ -1,7 +1,11 @@
 import { useState, useEffect, useCallback } from 'react'
 import { AlertCircle, Plus, Trash2, X } from 'lucide-react'
 import { timesheetApi, projectsApi } from '../../services/api/index.js'
-import { combineDateAndTime, mapTimesheetApiError } from '../../utils/timesheetUtils.js'
+import {
+  combineDateAndTime,
+  getTimePartsInTimezone,
+  getTimesheetErrorMessage,
+} from '../../utils/timesheetUtils.js'
 
 /**
  * Modal to raise a Post-Approval Timesheet Correction (Screen S6, TS-D-93, TS-D-94)
@@ -9,6 +13,7 @@ import { combineDateAndTime, mapTimesheetApiError } from '../../utils/timesheetU
  * - Mandatory reason.
  * - Supports ADDED, CHANGED, REMOVED, CARRIED entries.
  * - Enforces category PROJECT requires both project_id and task_id.
+ * - Preserves original project_id, task_id, and description without falling back to projects[0].
  * - HR & CEO forbidden (TS-D-93).
  */
 export default function TimesheetCorrectionModal({
@@ -26,14 +31,13 @@ export default function TimesheetCorrectionModal({
 
   const [entries, setEntries] = useState(() => {
     return (currentSegments || []).map((seg) => {
-      const sDate = seg.start_at || seg.start_instant ? new Date(seg.start_at || seg.start_instant) : null
-      const eDate = seg.end_at || seg.end_instant ? new Date(seg.end_at || seg.end_instant) : null
-      const pad = (n) => String(n).padStart(2, '0')
-      const startH = sDate ? `${pad(sDate.getHours())}:${pad(sDate.getMinutes())}` : '09:00'
-      const endH = eDate ? `${pad(eDate.getHours())}:${pad(eDate.getMinutes())}` : '17:00'
+      const startParts = getTimePartsInTimezone(seg.start_at || seg.start_instant, seg.timezone_name)
+      const endParts = getTimePartsInTimezone(seg.end_at || seg.end_instant, seg.timezone_name)
+      const startH = startParts?.hhmm || '09:00'
+      const endH = endParts?.hhmm || '17:00'
 
       const rawProjId = seg.project_id ?? seg.project?.id ?? (typeof seg.project === 'number' ? seg.project : null)
-      const projId = rawProjId !== null && rawProjId !== undefined ? String(rawProjId) : (projects[0]?.id ? String(projects[0].id) : '')
+      const projId = rawProjId !== null && rawProjId !== undefined ? String(rawProjId) : ''
 
       const rawTaskId = seg.task_id ?? seg.task?.id ?? (typeof seg.task === 'number' ? seg.task : null)
       const taskId = rawTaskId !== null && rawTaskId !== undefined ? String(rawTaskId) : ''
@@ -44,12 +48,12 @@ export default function TimesheetCorrectionModal({
         change_type: 'CARRIED',
         category: seg.category || 'PROJECT',
         project_id: projId,
-        project_name: seg.project_name || '',
+        project_name: seg.project_name || seg.project?.name || '',
         task_id: taskId,
-        task_name: seg.task_name || '',
+        task_name: seg.task_name || seg.task?.title || seg.task?.name || '',
         start_time: startH,
         end_time: endH,
-        description: seg.description || '',
+        description: seg.description || seg.notes || seg.summary || '',
       }
     })
   })
@@ -127,10 +131,11 @@ export default function TimesheetCorrectionModal({
   const handleUpdateEntry = (index, field, value) => {
     setEntries((prev) => {
       const copy = [...prev]
-      const cur = { ...copy[index], [field]: value }
-      if (field === 'project_id') {
+      const prevEntry = copy[index]
+      const cur = { ...prevEntry, [field]: value }
+      if (field === 'project_id' && String(value) !== String(prevEntry.project_id)) {
         const pObj = projects.find((p) => String(p.id) === String(value))
-        cur.project_name = pObj?.name || ''
+        cur.project_name = pObj?.name || pObj?.title || ''
         const availableTasks = tasksByProject[value] || []
         cur.task_id = availableTasks[0]?.id ? String(availableTasks[0].id) : ''
         cur.task_name = availableTasks[0]?.title || availableTasks[0]?.name || ''
@@ -186,15 +191,18 @@ export default function TimesheetCorrectionModal({
       return
     }
 
-    // Client-side validation: PROJECT sessions require both project_id and task_id
+    // Client-side validation: modified/added PROJECT sessions require explicit project_id and task_id
     for (let i = 0; i < entries.length; i += 1) {
       const item = entries[i]
-      if (item.change_type !== 'REMOVED' && (item.category || 'PROJECT') === 'PROJECT') {
+      if (
+        (item.change_type === 'ADDED' || item.change_type === 'CHANGED') &&
+        (item.category || 'PROJECT') === 'PROJECT'
+      ) {
         if (!item.project_id) {
-          setErrorMsg(`Entry #${i + 1} requires a selected project.`)
+          setErrorMsg(`Entry #${i + 1} requires an explicitly selected project.`)
           return
         }
-        if (!item.task_id && (tasksByProject[item.project_id] || []).length > 0) {
+        if (!item.task_id && ((tasksByProject[item.project_id] || []).length > 0 || item.change_type === 'CHANGED')) {
           setErrorMsg(`Entry #${i + 1} requires an assigned task (A PROJECT session needs a project and a task).`)
           return
         }
@@ -249,8 +257,7 @@ export default function TimesheetCorrectionModal({
       }
       onClose()
     } catch (err) {
-      const mapped = mapTimesheetApiError(err, 'Failed to submit correction request')
-      setErrorMsg(mapped.message)
+      setErrorMsg(getTimesheetErrorMessage(err, 'Failed to submit correction request'))
     } finally {
       setIsSubmitting(false)
     }
@@ -382,7 +389,20 @@ export default function TimesheetCorrectionModal({
                                 {p.name || p.title}
                               </option>
                             ))}
+                            {entry.project_id &&
+                              !projects.some((p) => String(p.id) === String(entry.project_id)) && (
+                                <option value={entry.project_id}>
+                                  {entry.project_name || `Project #${entry.project_id}`}
+                                </option>
+                              )}
                           </select>
+                          {entry.original_session_id &&
+                            (entry.category || 'PROJECT') === 'PROJECT' &&
+                            !entry.project_id && (
+                              <p className="mt-0.5 text-[10px] text-amber-700">
+                                Original project unavailable — please select explicitly.
+                              </p>
+                            )}
                         </div>
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Task *</label>

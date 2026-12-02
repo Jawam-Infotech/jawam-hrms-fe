@@ -1,14 +1,34 @@
 import { useState, useMemo } from 'react'
 import { CheckCircle2, XCircle, Clock, AlertCircle, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react'
-import { formatMinutes, calculateMinutesFromInstants } from '../../utils/timesheetUtils.js'
+import {
+  formatMinutes,
+  calculateMinutesFromInstants,
+  formatInstantTime,
+  formatInstantRange,
+} from '../../utils/timesheetUtils.js'
 import TimesheetRejectionModal from './TimesheetRejectionModal.jsx'
+
+const CHANGE_TYPE_BADGE_CLASSES = {
+  ADDED: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+  CHANGED: 'bg-amber-100 text-amber-800 border border-amber-200',
+  REMOVED: 'bg-red-100 text-red-800 border border-red-200',
+  CARRIED: 'bg-slate-200 text-slate-700 border border-slate-300',
+}
+
+function getQueueItemKey(item) {
+  return item?.isCorrection ? `correction-${item.id}` : `submission-${item.id}`
+}
 
 export default function TLApprovalsQueue({
   queue = [],
+  reconciliations = [],
+  userNamesById = {},
   isLoading = false,
   error = null,
   onApprove,
   onReject,
+  onApproveReconciliation,
+  onRejectReconciliation,
   onRefresh,
   isDeciding = false,
   decisionError = null,
@@ -29,7 +49,9 @@ export default function TLApprovalsQueue({
   }
 
   const handleConfirmReject = async (submissionId, reason) => {
-    const success = await onReject(submissionId, reason, rejectingItem)
+    const success = rejectingItem?.isReconciliation
+      ? await onRejectReconciliation?.(submissionId, reason, rejectingItem)
+      : await onReject(submissionId, reason, rejectingItem)
     if (success) {
       setRejectingItem(null)
     }
@@ -38,6 +60,13 @@ export default function TLApprovalsQueue({
   const itemsList = useMemo(() => {
     return Array.isArray(queue) ? queue : []
   }, [queue])
+
+  const recList = useMemo(() => {
+    if (isCEO) return []
+    return Array.isArray(reconciliations) ? reconciliations : []
+  }, [reconciliations, isCEO])
+
+  const totalPendingCount = itemsList.length + recList.length
 
   return (
     <div className="space-y-6">
@@ -49,7 +78,7 @@ export default function TLApprovalsQueue({
               {isCEO ? 'Team Lead Approvals Queue' : 'Timesheet Approvals Queue'}
             </h2>
             <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-bold text-blue-800">
-              {itemsList.length} Pending
+              {totalPendingCount} Pending
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -87,7 +116,7 @@ export default function TLApprovalsQueue({
       )}
 
       {/* Loading Skeleton */}
-      {isLoading && itemsList.length === 0 && (
+      {isLoading && totalPendingCount === 0 && (
         <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center">
           <RefreshCw className="mx-auto h-6 w-6 animate-spin text-blue-600 mb-2" />
           <p className="text-sm font-semibold text-slate-600">Loading pending approvals...</p>
@@ -95,7 +124,7 @@ export default function TLApprovalsQueue({
       )}
 
       {/* Empty State */}
-      {!isLoading && itemsList.length === 0 && (
+      {!isLoading && totalPendingCount === 0 && (
         <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center">
           <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-500 mb-3" />
           <h3 className="text-base font-bold text-[#111827]">Approvals Queue is Clear</h3>
@@ -107,9 +136,13 @@ export default function TLApprovalsQueue({
 
       {/* Queue Items */}
       {itemsList.map((item) => {
-        const isExpanded = !!expandedItems[item.id]
+        const itemKey = getQueueItemKey(item)
+        const isExpanded = !!expandedItems[itemKey]
         const segments = item.segments || []
         const segmentsSumMinutes = segments.reduce((acc, seg) => {
+          if (item.isCorrection && String(seg.change_type || '').toUpperCase() === 'REMOVED') {
+            return acc
+          }
           const segMins =
             seg.duration_minutes ??
             calculateMinutesFromInstants(seg.start_at, seg.end_at)
@@ -129,7 +162,7 @@ export default function TLApprovalsQueue({
 
         return (
           <div
-            key={item.id}
+            key={itemKey}
             className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm transition hover:border-slate-300"
           >
             <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -161,16 +194,11 @@ export default function TLApprovalsQueue({
                     <Clock className="h-3.5 w-3.5" />
                     {formatMinutes(totalMinutes)} Logged
                   </span>
-                  {item.submitted_at && (
+                  {item.submitted_at && formatInstantTime(item.submitted_at) && (
                     <>
                       <span>•</span>
                       <span>
-                        Submitted:{' '}
-                        {new Date(item.submitted_at).toLocaleTimeString('en-US', {
-                          hour: 'numeric',
-                          minute: '2-digit',
-                          hour12: true,
-                        })}
+                        Submitted: {formatInstantTime(item.submitted_at)}
                       </span>
                     </>
                   )}
@@ -187,7 +215,7 @@ export default function TLApprovalsQueue({
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => toggleExpand(item.id)}
+                  onClick={() => toggleExpand(itemKey)}
                   className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
                 >
                   {isExpanded ? 'Hide Details' : 'View Details'}
@@ -228,12 +256,15 @@ export default function TLApprovalsQueue({
                 ) : (
                   <div className="divide-y divide-slate-100 rounded-xl border border-slate-100 bg-slate-50/50">
                     {segments.map((seg, idx) => {
+                      const changeType = seg.change_type ? String(seg.change_type).toUpperCase() : null
+                      const isRemoved = changeType === 'REMOVED'
+                      const badgeCls = changeType ? (CHANGE_TYPE_BADGE_CLASSES[changeType] || CHANGE_TYPE_BADGE_CLASSES.CARRIED) : ''
                       const projName =
                         seg.project_name ||
                         seg.project?.name ||
                         seg.project_title ||
                         (seg.category && seg.category !== 'PROJECT' ? seg.category : null) ||
-                        (seg.project ? `Project #${typeof seg.project === 'object' ? seg.project.id : seg.project}` : 'Project')
+                        (seg.project ? `Project #${typeof seg.project === 'object' ? seg.project.id : seg.project}` : (isRemoved && seg.original_session_id ? `Session #${seg.original_session_id}` : 'Project'))
                       const taskTitle =
                         seg.task_name ||
                         seg.task?.name ||
@@ -243,28 +274,52 @@ export default function TLApprovalsQueue({
                       const durationMinutes =
                         seg.duration_minutes ??
                         calculateMinutesFromInstants(seg.start_at, seg.end_at)
+                      const timeRange = formatInstantRange(seg.start_at, seg.end_at, seg.timezone_name)
+                      const origRange =
+                        seg.original_start_at && seg.original_end_at
+                          ? formatInstantRange(seg.original_start_at, seg.original_end_at, seg.timezone_name)
+                          : ''
+                      const origProj = seg.original_project_name || seg.original_project_title || ''
+                      const origTask = seg.original_task_name || seg.original_task_title || ''
 
                       return (
-                        <div key={seg.id || seg.session_id || idx} className="p-3 text-xs flex items-center justify-between">
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-slate-800">
+                        <div
+                          key={seg.id || seg.session_id || `${itemKey}-seg-${idx}`}
+                          className={`p-3 text-xs flex items-center justify-between gap-3 ${isRemoved ? 'bg-red-50/40 opacity-75' : ''}`}
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {item.isCorrection && changeType && (
+                                <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badgeCls}`}>
+                                  {changeType}
+                                </span>
+                              )}
+                              <span className={`font-bold text-slate-800 ${isRemoved ? 'line-through text-red-700' : ''}`}>
                                 {projName}
                               </span>
                               {taskTitle && (
-                                <span className="text-slate-600">• {taskTitle}</span>
+                                <span className={`text-slate-600 ${isRemoved ? 'line-through' : ''}`}>• {taskTitle}</span>
                               )}
                             </div>
+
+                            {changeType === 'CHANGED' && (origProj || origTask || origRange || seg.original_description) && (
+                              <p className="text-[11px] text-amber-800 bg-amber-50/80 border border-amber-200 rounded px-2 py-0.5">
+                                <span className="font-semibold">Original:</span>{' '}
+                                {[origProj, origTask, origRange, seg.original_description].filter(Boolean).join(' • ')}
+                              </p>
+                            )}
+
                             {seg.description && (
                               <p className="text-slate-500 text-[11px]">{seg.description}</p>
                             )}
                           </div>
 
                           <div className="flex items-center gap-3 shrink-0">
-                            <span className="font-mono text-slate-500 text-[11px]">
-                              {seg.start_at ? new Date(seg.start_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''} -{' '}
-                              {seg.end_at ? new Date(seg.end_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''}
-                            </span>
+                            {timeRange && (
+                              <span className={`font-mono text-slate-500 text-[11px] ${isRemoved ? 'line-through' : ''}`}>
+                                {timeRange}
+                              </span>
+                            )}
                             <span className="rounded-md bg-blue-100 px-2 py-0.5 font-bold text-blue-800 text-[11px]">
                               {formatMinutes(durationMinutes)}
                             </span>
@@ -279,6 +334,99 @@ export default function TLApprovalsQueue({
           </div>
         )
       })}
+
+      {/* Pending Reconciliations for TL (H-05) */}
+      {!isCEO && recList.length > 0 && (
+        <div className="space-y-3 pt-2">
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/60 px-5 py-3">
+            <h3 className="text-sm font-bold text-amber-950">
+              Pending Reconciliation Requests ({recList.length})
+            </h3>
+            <p className="text-[11px] text-amber-800 mt-0.5">
+              Approving a reconciliation updates the request and audit log only; it does not modify Timesheet records or close discrepancy flags.
+            </p>
+          </div>
+
+          {recList.map((rec) => {
+            const empName =
+              rec.employee_name ||
+              userNamesById[String(rec.employee_id)] ||
+              (rec.employee_id ? `Employee #${rec.employee_id}` : 'Team Member')
+
+            return (
+              <div
+                key={`reconciliation-${rec.id}`}
+                className="rounded-2xl border border-amber-200 bg-white p-5 shadow-sm flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-base font-black text-[#111827]">{empName}</span>
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                      RECONCILIATION #{rec.id}
+                    </span>
+                    {rec.discrepancy_flag_id && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                        Flag #{rec.discrepancy_flag_id}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Date: <strong className="text-slate-700">{rec.local_date}</strong>
+                    {rec.requested_at && (
+                      <>
+                        <span> • </span>
+                        <span>
+                          Requested: {String(rec.requested_at).slice(0, 10)} {formatInstantTime(rec.requested_at)}
+                        </span>
+                      </>
+                    )}
+                    {rec.decided_at && (
+                      <>
+                        <span> • </span>
+                        <span>
+                          Decided: {String(rec.decided_at).slice(0, 10)} {formatInstantTime(rec.decided_at)}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                  {rec.reason && (
+                    <p className="text-xs text-slate-700 bg-slate-50 rounded-xl p-2.5 mt-1.5 border border-slate-200">
+                      <strong className="font-semibold">Explanation:</strong> {rec.reason}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleOpenReject({
+                        ...rec,
+                        isReconciliation: true,
+                        employee_name: empName,
+                      })
+                    }
+                    disabled={isDeciding}
+                    className="flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 transition disabled:opacity-50"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    Reject
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApproveReconciliation?.(rec.id, rec)}
+                    disabled={isDeciding}
+                    className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve Reconciliation
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
 
       {/* Mandatory Rejection Modal */}
       <TimesheetRejectionModal

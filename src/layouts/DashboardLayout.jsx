@@ -7,7 +7,6 @@ import NotificationDropdown from '../components/notifications/NotificationDropdo
 import { Megaphone } from 'lucide-react'
 import {
   NOTIF_POPUP_EVENT,
-  NOTIF_STORAGE_KEY,
   NOTIF_BC_CHANNEL,
   isNotificationTargetingUser,
 } from '../utils/projectNotificationService.js'
@@ -61,27 +60,6 @@ const {
         bc = new BroadcastChannel(NOTIF_BC_CHANNEL)
         bc.onmessage = (event) => {
           triggerPopupForUser(event.data)
-        }
-      }
-    } catch (e) {
-      console.error(e)
-    }
-
-    // On mount or user change: check for any recent unread task assignment targeted to this user that hasn't popped up yet in this browser session
-    try {
-      const raw = localStorage.getItem(NOTIF_STORAGE_KEY)
-      if (raw) {
-        const stored = JSON.parse(raw)
-        const unreadTaskNotif = stored.find(
-          (n) =>
-            !n.is_read &&
-            isNotificationTargetingUser(n, user) &&
-            (n.title?.includes('Task Assigned') || n.title?.includes('New Task')) &&
-            !sessionStorage.getItem(`jawam_shown_toast_${n.id}`)
-        )
-        if (unreadTaskNotif) {
-          sessionStorage.setItem(`jawam_shown_toast_${unreadTaskNotif.id}`, 'true')
-          triggerPopupForUser(unreadTaskNotif)
         }
       }
     } catch (e) {

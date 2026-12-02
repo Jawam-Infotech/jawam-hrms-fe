@@ -1,17 +1,23 @@
-import { useState, useMemo, useContext, useEffect, useCallback } from 'react'
+import { useState, useMemo, useContext, useEffect, useCallback, useRef } from 'react'
 import DashboardLayout from '../../layouts/DashboardLayout'
 import DatePicker from '../../components/ui/DatePicker.jsx'
 import { UserContext } from '../../context/UserContext.jsx'
-import { Clock, RefreshCw, Trash2, AlertCircle, CheckCircle2, Send, Lock } from 'lucide-react'
+import { Clock, RefreshCw, Trash2, Pencil, AlertCircle, CheckCircle2, Send, Lock } from 'lucide-react'
 import { projectsApi, timesheetApi } from '../../services/api/index.js'
+import { getEmployees } from '../../services/api/employee.api.js'
 import TLApprovalsQueue from '../../components/timesheet/TLApprovalsQueue.jsx'
 import TimesheetCorrectionModal from '../../components/timesheet/TimesheetCorrectionModal.jsx'
 import DiscrepancyFlagsList from '../../components/timesheet/DiscrepancyFlagsList.jsx'
+import TimesheetGovernancePanel from '../../components/timesheet/TimesheetGovernancePanel.jsx'
 import {
+  COMPANY_TIMEZONE,
   combineDateAndTime,
   calculateMinutesFromTimeStrings,
   calculateMinutesFromInstants,
   formatMinutes,
+  formatInstantRange,
+  getTimePartsInTimezone,
+  getTimesheetErrorMessage,
   mapTimesheetApiError,
 } from '../../utils/timesheetUtils.js'
 
@@ -30,7 +36,9 @@ function addDays(date, days) {
 }
 
 function getWeekDates(centerDate) {
+  if (!centerDate) return []
   const d = new Date(`${centerDate}T00:00:00`)
+  if (isNaN(d.getTime())) return []
   const day = d.getDay() // 0 Sun - 6 Sat
   // Start from Monday (1)
   const monday = addDays(d, day === 0 ? -6 : 1 - day)
@@ -41,19 +49,6 @@ function formatHourHeader(hour) {
   const period = hour >= 12 ? 'PM' : 'AM'
   const displayHour = hour % 12 || 12
   return `${displayHour} ${period}`
-}
-
-function formatInstantRange(startInstant, endInstant) {
-  try {
-    const s = new Date(startInstant)
-    const e = new Date(endInstant)
-    if (isNaN(s.getTime()) || isNaN(e.getTime())) return ''
-    const formatTime = (d) =>
-      d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-    return `${formatTime(s)} - ${formatTime(e)}`
-  } catch {
-    return ''
-  }
 }
 
 function getDayHeaderDetails(dateStr) {
@@ -96,10 +91,11 @@ export default function Timesheet() {
     return !isCEO && !isHR
   }, [isCEO, isHR])
 
-  // Server-configured company date
-  const [serverToday, setServerToday] = useState(formatDateISO(new Date()))
-  const [selectedDate, setSelectedDate] = useState(formatDateISO(new Date()))
-  const [view, setView] = useState('day') // 'day', 'week', or 'approvals'
+  // Server-configured company date (sourced from GET /timesheet/dashboard/employee/ date field, M-04)
+  const [serverToday, setServerToday] = useState('')
+  const [selectedDate, setSelectedDate] = useState('')
+  const [companyDateError, setCompanyDateError] = useState(null)
+  const [view, setView] = useState('day') // 'day', 'week', 'discrepancies', 'approvals', 'governance'
 
   // Projects & Tasks from API
   const [userProjects, setUserProjects] = useState([])
@@ -126,9 +122,14 @@ export default function Timesheet() {
 
   // Own Submission Status for selectedDate (GET /timesheet/submissions/?date=)
   const [currentSubmission, setCurrentSubmission] = useState(null)
+  const [dateCorrections, setDateCorrections] = useState([])
   const [currentCorrection, setCurrentCorrection] = useState(null)
   const [isSubmittingDay, setIsSubmittingDay] = useState(false)
+  const [isWithdrawingCorrection, setIsWithdrawingCorrection] = useState(false)
   const [submissionFeedback, setSubmissionFeedback] = useState(null)
+
+  // Track latest fetchDayData request to prevent stale date responses from overwriting newer state (L-01)
+  const dayRequestSeqRef = useRef(0)
 
   const hasPendingCorrection = useMemo(() => {
     return currentCorrection && currentCorrection.status === 'PENDING'
@@ -148,34 +149,57 @@ export default function Timesheet() {
   const [weeklyData, setWeeklyData] = useState(null)
   const [isLoadingWeek, setIsLoadingWeek] = useState(false)
 
-  // TL Approvals Queue State (GET /timesheet/approvals/queue/)
+  // TL Approvals Queue & Reconciliations State
   const [approvalQueue, setApprovalQueue] = useState([])
+  const [pendingReconciliations, setPendingReconciliations] = useState([])
+  const [isDesigneeReviewer, setIsDesigneeReviewer] = useState(false)
+  const [userNamesById, setUserNamesById] = useState({})
   const [isLoadingQueue, setIsLoadingQueue] = useState(false)
   const [queueError, setQueueError] = useState(null)
   const [isDecidingSubmission, setIsDecidingSubmission] = useState(false)
   const [decisionError, setDecisionError] = useState(null)
 
+  const canAccessApprovals = isTL || isCEO || isDesigneeReviewer
+
   // Actions & Feedbacks
   const [isSavingSession, setIsSavingSession] = useState(false)
+  const [editingSessionId, setEditingSessionId] = useState(null)
+  const [editingTaskName, setEditingTaskName] = useState('')
   const [formError, setFormError] = useState(null)
   const [formSuccess, setFormSuccess] = useState(null)
   const [deletingSessionId, setDeletingSessionId] = useState(null)
   const [isCorrectionModalOpen, setIsCorrectionModalOpen] = useState(false)
 
-  // 1. Fetch server today on mount (TS-D-104)
+  const [companyDateTick, setCompanyDateTick] = useState(0)
+
+  // 1. Fetch company-local today from GET /timesheet/dashboard/employee/ (M-04)
+  const loadCompanyDate = useCallback(() => {
+    setCompanyDateError(null)
+    setCompanyDateTick((t) => t + 1)
+  }, [])
+
   useEffect(() => {
+    let isMounted = true
     timesheetApi
-      .getCurrentDate()
+      .getEmployeeDashboard()
       .then((data) => {
+        if (!isMounted) return
         if (data?.date) {
           setServerToday(data.date)
-          setSelectedDate(data.date)
+          setSelectedDate((prev) => prev || data.date)
+        } else {
+          setCompanyDateError('Company date was missing in dashboard response.')
         }
       })
       .catch((err) => {
-        console.warn('Could not fetch server current-date, using fallback:', err)
+        if (!isMounted) return
+        console.warn('Could not fetch company date from employee dashboard:', err)
+        setCompanyDateError(getTimesheetErrorMessage(err, 'Could not load company date from server.'))
       })
-  }, [])
+    return () => {
+      isMounted = false
+    }
+  }, [companyDateTick])
 
   // 2. Fetch Projects where user is an active member (TS-D-54, frontend-handoff.md:157)
   const loadProjects = useCallback(async () => {
@@ -197,9 +221,12 @@ export default function Timesheet() {
         return
       }
 
-      // Check active membership (TS-D-54, frontend-handoff.md:157)
+      // Check active membership (TS-D-54, L-05: ID-first matching, skip redundant member fetches)
       const memberChecks = await Promise.all(
         candidateProjects.map(async (p) => {
+          if (typeof p.is_member === 'boolean') {
+            return p.is_member
+          }
           let members = p.members
           if (!Array.isArray(members) && projectsApi.getMembers) {
             try {
@@ -211,9 +238,15 @@ export default function Timesheet() {
           }
           const membersList = Array.isArray(members) ? members : []
           return membersList.some((m) => {
-            const mId = String(m.id || m.user_id || '')
-            const mName = (m.name || m.user_name || '').trim().toLowerCase()
-            return (curId && mId === curId) || (curName && mName === curName)
+            const mId = String(m.id ?? m.user_id ?? m.employee_id ?? '')
+            if (curId && mId) {
+              return mId === curId
+            }
+            if (!curId && curName) {
+              const mName = (m.name || m.user_name || '').trim().toLowerCase()
+              return mName === curName
+            }
+            return false
           })
         })
       )
@@ -275,8 +308,9 @@ export default function Timesheet() {
     }
   }, [selectedProjectId, currentUser, isHR, isCEO])
 
-  // 4. Fetch Day View segments & budget for selected date
+  // 4. Fetch Day View segments & budget for selected date (L-01 race-safe, M-05 local_date + full history)
   const fetchDayData = useCallback(async (dateStr, preserveFeedback = false) => {
+    const reqSeq = ++dayRequestSeqRef.current
     setIsLoadingDay(true)
     setDayError(null)
     if (!preserveFeedback) {
@@ -289,40 +323,58 @@ export default function Timesheet() {
           console.warn('Could not load own submissions for date', err)
           return []
         }),
-        typeof timesheetApi.getCorrections === 'function'
-          ? timesheetApi.getCorrections({ date: dateStr }).catch((err) => {
+        canSubmitTimesheet && typeof timesheetApi.getCorrections === 'function'
+          ? timesheetApi.getCorrections({ local_date: dateStr }).catch((err) => {
               console.warn('Could not load corrections for date', err)
               return []
             })
           : Promise.resolve([]),
       ])
+
+      if (reqSeq !== dayRequestSeqRef.current) return
+
       setDayViewData(data || { date: dateStr, total_minutes: 0, segments: [], budget: null })
       const subList = Array.isArray(subs) ? subs : (subs?.results || [])
       const latestSub = subList.length > 0 ? subList[subList.length - 1] : null
       setCurrentSubmission(latestSub)
 
       const rawCorrs = Array.isArray(corrs) ? corrs : (corrs?.results || [])
-      const dateCorrs = rawCorrs.filter((c) => {
-        const cDate = c.date || c.local_date
-        return !cDate || cDate === dateStr
-      })
+      // Day View only shows the logged-in user's own correction history (never team/org-wide records returned to TL/HR/CEO)
+      const dateCorrs = canSubmitTimesheet
+        ? rawCorrs.filter((c) => {
+            const cDate = c.local_date || c.date
+            if (cDate && cDate !== dateStr) return false
+            const empId = c.employee_id ?? c.employee?.id ?? (typeof c.employee === 'number' ? c.employee : null)
+            if (empId != null && currentUser?.id != null) {
+              return String(empId) === String(currentUser.id)
+            }
+            return !isTL
+          })
+        : []
       const sortedCorrs = [...dateCorrs].sort((a, b) => {
         const timeA = a.created_at ? new Date(a.created_at).getTime() : (a.id || 0)
         const timeB = b.created_at ? new Date(b.created_at).getTime() : (b.id || 0)
         return timeA - timeB
       })
-      const latestCorr = sortedCorrs.length > 0 ? sortedCorrs[sortedCorrs.length - 1] : null
-      setCurrentCorrection(latestCorr)
+      setDateCorrections(sortedCorrs)
+      const activeOrLatestCorr =
+        sortedCorrs.find((c) => String(c.status || '').toUpperCase() === 'PENDING') ||
+        (sortedCorrs.length > 0 ? sortedCorrs[sortedCorrs.length - 1] : null)
+      setCurrentCorrection(activeOrLatestCorr)
     } catch (err) {
+      if (reqSeq !== dayRequestSeqRef.current) return
       const mapped = mapTimesheetApiError(err, 'Failed to load day timesheet')
       setDayError(mapped.message)
       setDayViewData({ date: dateStr, total_minutes: 0, segments: [], budget: null })
       setCurrentSubmission(null)
+      setDateCorrections([])
       setCurrentCorrection(null)
     } finally {
-      setIsLoadingDay(false)
+      if (reqSeq === dayRequestSeqRef.current) {
+        setIsLoadingDay(false)
+      }
     }
-  }, [])
+  }, [canSubmitTimesheet, currentUser, isTL])
 
   // 5. Fetch Weekly Summary for selected date
   const fetchWeekData = useCallback(async (dateStr) => {
@@ -338,19 +390,32 @@ export default function Timesheet() {
     }
   }, [])
 
-  // 6. Fetch Approvals Queue for TL & CEO (GET /timesheet/approvals/queue/ and GET /timesheet/corrections/)
+  // 6. Fetch Approvals Queue for TL, CEO & confirmed non-TL designee reviewers
   const loadApprovalQueue = useCallback(async () => {
-    if (!isTL && !isCEO) return
+    if (!canAccessApprovals) return
     setIsLoadingQueue(true)
     setQueueError(null)
     try {
-      const [submissionsRes, correctionsRes] = await Promise.all([
-        timesheetApi.getApprovalQueue(),
-        typeof timesheetApi.getCorrections === 'function'
+      const [submissionsRes, correctionsRes, reconciliationsRes, usersRes] = await Promise.all([
+        isTL || isCEO
+          ? timesheetApi.getApprovalQueue()
+          : (typeof timesheetApi.getApprovalQueue === 'function'
+              ? timesheetApi.getApprovalQueue().catch(() => [])
+              : Promise.resolve([])),
+        (isTL || isCEO) && typeof timesheetApi.getCorrections === 'function'
           ? timesheetApi.getCorrections({ status: 'PENDING', direct_reports_only: true }).catch((err) => {
               console.warn('Failed to load corrections queue:', err)
               return []
             })
+          : Promise.resolve([]),
+        (isTL || isDesigneeReviewer) && typeof timesheetApi.getReconciliations === 'function'
+          ? timesheetApi.getReconciliations().catch((err) => {
+              console.warn('Failed to load reconciliations queue:', err)
+              return []
+            })
+          : Promise.resolve([]),
+        (isTL || isDesigneeReviewer) && typeof getEmployees === 'function'
+          ? getEmployees().catch(() => [])
           : Promise.resolve([]),
       ])
       const subs = Array.isArray(submissionsRes) ? submissionsRes : (submissionsRes?.results || [])
@@ -364,35 +429,86 @@ export default function Timesheet() {
           segments: c.entries || c.segments || [],
         }))
 
+      const rawRecs = Array.isArray(reconciliationsRes) ? reconciliationsRes : (reconciliationsRes?.results || [])
+      const pendingRecs = rawRecs.filter((r) => {
+        if (String(r.status || '').toUpperCase() !== 'PENDING') return false
+        if (currentUser?.id != null && r.employee_id != null) {
+          return String(r.employee_id) !== String(currentUser.id)
+        }
+        return isTL
+      })
+
+      const usersList = Array.isArray(usersRes) ? usersRes : (usersRes?.results || usersRes?.data || [])
+      const namesMap = {}
+      usersList.forEach((u) => {
+        if (u?.id != null) {
+          namesMap[String(u.id)] = u.name || u.full_name || u.username || `Employee #${u.id}`
+        }
+      })
+
       setApprovalQueue([...subs, ...pendingCorrs])
+      setPendingReconciliations(pendingRecs)
+      setUserNamesById(namesMap)
     } catch (err) {
       console.warn('Failed to load approval queue:', err)
       const mapped = mapTimesheetApiError(err, 'Failed to load approvals queue')
       setQueueError(mapped.message)
       setApprovalQueue([])
+      setPendingReconciliations([])
     } finally {
       setIsLoadingQueue(false)
     }
-  }, [isTL, isCEO])
+  }, [canAccessApprovals, isTL, isCEO, isDesigneeReviewer, currentUser])
 
   useEffect(() => {
-    if (view === 'day') {
+    if (view === 'day' && selectedDate) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       void fetchDayData(selectedDate)
-    } else if (view === 'week') {
+    } else if (view === 'week' && selectedDate) {
       void fetchWeekData(selectedDate)
-    } else if (view === 'approvals' && (isTL || isCEO)) {
+    } else if (view === 'approvals' && canAccessApprovals) {
       void loadApprovalQueue()
     }
-  }, [selectedDate, view, isTL, isCEO, fetchDayData, fetchWeekData, loadApprovalQueue])
+  }, [selectedDate, view, canAccessApprovals, fetchDayData, fetchWeekData, loadApprovalQueue])
 
-  // Initial load of approval queue for badge count if user is TL or CEO
+  // Initial load of approval queue for badge count if user is TL, CEO, or confirmed designee
   useEffect(() => {
-    if (isTL || isCEO) {
+    if (canAccessApprovals) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       void loadApprovalQueue()
     }
-  }, [isTL, isCEO, loadApprovalQueue])
+  }, [canAccessApprovals, loadApprovalQueue])
+
+  // Detect whether a non-TL employee is a confirmed designee reviewer via live reconciliations endpoint (H-05)
+  useEffect(() => {
+    if (isTL || isCEO || isHR || typeof timesheetApi.getReconciliations !== 'function') return
+    let isMounted = true
+    timesheetApi
+      .getReconciliations()
+      .then((res) => {
+        if (!isMounted) return
+        const raw = Array.isArray(res) ? res : (res?.results || [])
+        const designeePending = raw.filter(
+          (r) =>
+            String(r.status || '').toUpperCase() === 'PENDING' &&
+            currentUser?.id != null &&
+            r.employee_id != null &&
+            String(r.employee_id) !== String(currentUser.id)
+        )
+        if (designeePending.length > 0) {
+          setIsDesigneeReviewer(true)
+          setPendingReconciliations(designeePending)
+        } else {
+          setIsDesigneeReviewer(false)
+        }
+      })
+      .catch(() => {
+        // Leave standard employee view untouched if unavailable
+      })
+    return () => {
+      isMounted = false
+    }
+  }, [isTL, isCEO, isHR, currentUser])
 
   // Duration in minutes calculated live from start and end times
   const liveDurationMinutes = useMemo(() => {
@@ -406,13 +522,43 @@ export default function Timesheet() {
     setSelectedTaskId('')
     setAvailableTasks([])
     setFormDescription('')
+    setEditingSessionId(null)
+    setEditingTaskName('')
     setFormError(null)
     if (clearSuccess) {
       setFormSuccess(null)
     }
   }
 
-  // 6. Save Session (POST /timesheet/sessions/)
+  // Start editing an existing session on unlocked day (H-03)
+  const handleStartEditSession = (card) => {
+    if (!card || isDayLocked) return
+    const sessId = card.sessionId || card.id || card.session_id
+    if (!sessId) return
+
+    setFormError(null)
+    setFormSuccess(null)
+
+    const startParts = getTimePartsInTimezone(card.startIso || card.start_at || card.start_instant, card.timezone_name)
+    const endParts = getTimePartsInTimezone(card.endIso || card.end_at || card.end_instant, card.timezone_name)
+
+    const rawProjId = card.project_id ?? card.project?.id ?? (typeof card.project === 'number' ? card.project : null)
+    const rawTaskId = card.task_id ?? card.task?.id ?? (typeof card.task === 'number' ? card.task : null)
+
+    setEditingSessionId(sessId)
+    setSelectedProjectId(rawProjId != null ? String(rawProjId) : '')
+    setSelectedTaskId(rawTaskId != null ? String(rawTaskId) : '')
+    setEditingTaskName(card.task_name || card.task?.title || card.task?.name || '')
+    setStartTime(startParts?.hhmm || '')
+    setEndTime(endParts?.hhmm || '')
+    setFormDescription(card.description || card.notes || card.summary || '')
+
+    if ((card.category || 'PROJECT') === 'PROJECT' && rawProjId == null) {
+      setFormError('Original project details were unavailable on this session; please select the project and task before saving.')
+    }
+  }
+
+  // 6. Save / Update Session (POST /timesheet/sessions/ or PATCH /timesheet/sessions/{id}/)
   const handleSaveSession = async (e) => {
     e?.preventDefault()
     setFormError(null)
@@ -423,7 +569,11 @@ export default function Timesheet() {
       return
     }
 
-    // Future date validation (D-47)
+    // Future date validation using company date from backend (M-04, D-47)
+    if (!serverToday) {
+      setFormError('Company date is unavailable from server. Please refresh before logging time.')
+      return
+    }
     if (selectedDate > serverToday) {
       setFormError('Cannot log time in advance (future dates prohibited).')
       return
@@ -474,25 +624,17 @@ export default function Timesheet() {
 
     setIsSavingSession(true)
     try {
-      await timesheetApi.createSession(payload)
-      setFormSuccess('Work session logged successfully.')
+      if (editingSessionId && typeof timesheetApi.updateSession === 'function') {
+        await timesheetApi.updateSession(editingSessionId, payload)
+        setFormSuccess('Work session updated successfully.')
+      } else {
+        await timesheetApi.createSession(payload)
+        setFormSuccess('Work session logged successfully.')
+      }
       handleResetForm(false)
       await fetchDayData(selectedDate)
     } catch (err) {
-      const mapped = mapTimesheetApiError(err, 'Failed to save timesheet entry.')
-      if (mapped.code === 'overlap') {
-        setFormError('Overlapping work sessions for the same employee are prohibited.')
-      } else if (mapped.code === 'daily_cap') {
-        setFormError('Combined Timesheet duration on one calendar day cannot exceed 24 hours.')
-      } else if (mapped.code === 'not_an_active_member') {
-        setFormError('Active Project membership is required to log time against a Project.')
-      } else if (mapped.code === 'task_not_eligible') {
-        setFormError('Only tasks in TODO, IN_PROGRESS, or BLOCKED status can be logged.')
-      } else if (mapped.code === 'day_locked' || mapped.code === 'submitted') {
-        setFormError('This day is locked for review or approved.')
-      } else {
-        setFormError(mapped.message)
-      }
+      setFormError(getTimesheetErrorMessage(err, 'Failed to save timesheet entry.'))
     } finally {
       setIsSavingSession(false)
     }
@@ -548,20 +690,38 @@ export default function Timesheet() {
         console.warn('Could not refresh day view after submission', e)
       }
     } catch (err) {
-      const mapped = mapTimesheetApiError(err, 'Failed to submit timesheet.')
-      if (mapped.code === 'submission_forbidden') {
-        setSubmissionFeedback({ type: 'error', message: 'HR and CEO roles cannot submit timesheets (G-10).' })
-      } else if (mapped.code === 'empty_day') {
-        setSubmissionFeedback({ type: 'error', message: 'Cannot submit an empty day (TS-D-49).' })
-      } else if (mapped.code === 'already_submitted') {
-        setSubmissionFeedback({ type: 'error', message: 'This day is already submitted for review.' })
-      } else if (mapped.code === 'already_approved') {
-        setSubmissionFeedback({ type: 'error', message: 'This day is already approved and locked.' })
-      } else {
-        setSubmissionFeedback({ type: 'error', message: mapped.message })
-      }
+      setSubmissionFeedback({
+        type: 'error',
+        message: getTimesheetErrorMessage(err, 'Failed to submit timesheet.'),
+      })
     } finally {
       setIsSubmittingDay(false)
+    }
+  }
+
+  // Withdraw a pending post-approval correction (H-04)
+  const handleWithdrawCorrection = async (correctionId) => {
+    if (!correctionId || typeof timesheetApi.withdrawCorrection !== 'function') return
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      const confirmed = window.confirm('Are you sure you want to withdraw this pending correction request?')
+      if (!confirmed) return
+    }
+    setIsWithdrawingCorrection(true)
+    setSubmissionFeedback(null)
+    try {
+      await timesheetApi.withdrawCorrection(correctionId)
+      setSubmissionFeedback({
+        type: 'success',
+        message: 'Correction request withdrawn successfully.',
+      })
+      await fetchDayData(selectedDate, true)
+    } catch (err) {
+      setSubmissionFeedback({
+        type: 'error',
+        message: getTimesheetErrorMessage(err, 'Failed to withdraw correction request.'),
+      })
+    } finally {
+      setIsWithdrawingCorrection(false)
     }
   }
 
@@ -577,14 +737,7 @@ export default function Timesheet() {
       }
       await loadApprovalQueue()
     } catch (err) {
-      const mapped = mapTimesheetApiError(err, 'Failed to approve item')
-      if (mapped.code === 'self_approval') {
-        setDecisionError('Self-approval is strictly prohibited (TS-D-52).')
-      } else if (mapped.code === 'not_approver') {
-        setDecisionError('You are not the designated reporting manager for this employee (TS-D-52).')
-      } else {
-        setDecisionError(mapped.message)
-      }
+      setDecisionError(getTimesheetErrorMessage(err, 'Failed to approve item'))
     } finally {
       setIsDecidingSubmission(false)
     }
@@ -602,16 +755,37 @@ export default function Timesheet() {
       await loadApprovalQueue()
       return true
     } catch (err) {
-      const mapped = mapTimesheetApiError(err, 'Failed to reject item')
-      if (mapped.code === 'reason_required') {
-        setDecisionError('A specific rejection reason is mandatory (TS-D-49).')
-      } else if (mapped.code === 'self_approval') {
-        setDecisionError('Self-approval is strictly prohibited (TS-D-52).')
-      } else if (mapped.code === 'not_approver') {
-        setDecisionError('You are not the designated reporting manager for this employee (TS-D-52).')
-      } else {
-        setDecisionError(mapped.message)
-      }
+      setDecisionError(getTimesheetErrorMessage(err, 'Failed to reject item'))
+      return false
+    } finally {
+      setIsDecidingSubmission(false)
+    }
+  }
+
+  const handleApproveReconciliation = async (recId) => {
+    if (!recId || typeof timesheetApi.decideReconciliation !== 'function') return
+    setIsDecidingSubmission(true)
+    setDecisionError(null)
+    try {
+      await timesheetApi.decideReconciliation(recId, { action: 'APPROVE', reason: '' })
+      await loadApprovalQueue()
+    } catch (err) {
+      setDecisionError(getTimesheetErrorMessage(err, 'Failed to approve reconciliation request'))
+    } finally {
+      setIsDecidingSubmission(false)
+    }
+  }
+
+  const handleRejectReconciliation = async (recId, reason) => {
+    if (!recId || typeof timesheetApi.decideReconciliation !== 'function') return false
+    setIsDecidingSubmission(true)
+    setDecisionError(null)
+    try {
+      await timesheetApi.decideReconciliation(recId, { action: 'REJECT', reason })
+      await loadApprovalQueue()
+      return true
+    } catch (err) {
+      setDecisionError(getTimesheetErrorMessage(err, 'Failed to reject reconciliation request'))
       return false
     } finally {
       setIsDecidingSubmission(false)
@@ -627,6 +801,7 @@ export default function Timesheet() {
   }
 
   const moveDate = (amount) => {
+    if (!selectedDate) return
     if (view === 'week') {
       setSelectedDate(formatDateISO(addDays(new Date(selectedDate), amount * 7)))
     } else {
@@ -635,8 +810,12 @@ export default function Timesheet() {
   }
 
   const goToToday = () => {
-    setSelectedDate(serverToday)
+    if (serverToday) {
+      setSelectedDate(serverToday)
+    }
   }
+
+  const totalQueueCount = approvalQueue.length + (isTL || isDesigneeReviewer ? pendingReconciliations.length : 0)
 
   const { dayName: currentDayName, dayNum: currentDayNum } = getDayHeaderDetails(selectedDate)
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate])
@@ -687,7 +866,7 @@ export default function Timesheet() {
               >
                 Discrepancies
               </button>
-              {(isTL || isCEO) && (
+              {canAccessApprovals && (
                 <button
                   type="button"
                   onClick={() => setView('approvals')}
@@ -696,16 +875,43 @@ export default function Timesheet() {
                   }`}
                 >
                   <span>Approvals Queue</span>
-                  {approvalQueue.length > 0 && (
+                  {totalQueueCount > 0 && (
                     <span className="rounded-full bg-blue-600 px-1.5 py-0.2 text-[10px] font-black text-white">
-                      {approvalQueue.length}
+                      {totalQueueCount}
                     </span>
                   )}
+                </button>
+              )}
+              {(isHR || isCEO) && (
+                <button
+                  type="button"
+                  onClick={() => setView('governance')}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    view === 'governance' ? 'bg-white text-[#2563eb] shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Governance
                 </button>
               )}
             </div>
           </div>
         </div>
+
+        {companyDateError && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-700 shadow-sm">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+              <span>{companyDateError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={loadCompanyDate}
+              className="rounded-lg border border-red-300 bg-white px-3 py-1 text-xs font-bold text-red-700 hover:bg-red-100 transition"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* Global Submission Feedback Banner */}
         {submissionFeedback && (
@@ -725,28 +931,24 @@ export default function Timesheet() {
           </div>
         )}
 
-        {/* Informational Budget Warning Banner (TS-D-51, TS-D-90) */}
+        {/* Informational Budget Warning Banner (TS-D-51, TS-D-90, L-02) */}
         {view === 'day' && !isCEO && dayViewData?.budget && (
           dayViewData.budget.warnings?.includes('over_budget') ||
-          dayViewData.budget.budget_status === 'over_budget' ||
-          (dayViewData.budget.budget_minutes && dayViewData.total_minutes > dayViewData.budget.budget_minutes) ||
-          dayViewData.budget.difference_minutes < 0
+          (dayViewData.budget.budget_minutes != null &&
+            (dayViewData.budget.logged_minutes ?? dayViewData.total_minutes) > dayViewData.budget.budget_minutes)
         ) && (
           <div className="flex items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-900 shadow-sm">
             <AlertCircle className="h-5 w-5 shrink-0 text-amber-600" />
             <div>
               <p className="font-bold text-amber-950">Informational Notice: Over Budget</p>
               <p className="mt-0.5 text-amber-800">
-                Logged timesheet hours ({formatMinutes(dayViewData.total_minutes)}) exceed your attendance productive-hours budget ({formatMinutes(dayViewData.budget.budget_minutes || dayViewData.budget.productive_budget_minutes || 0)}). Informational notice only — submission is not blocked.
+                Logged timesheet hours ({formatMinutes(dayViewData.budget.logged_minutes ?? dayViewData.total_minutes)}) exceed your attendance productive-hours budget ({formatMinutes(dayViewData.budget.budget_minutes || dayViewData.budget.productive_budget_minutes || 0)}). Informational notice only — submission is not blocked.
               </p>
             </div>
           </div>
         )}
 
-        {view === 'day' && !isCEO && dayViewData?.budget && (
-          dayViewData.budget.warnings?.includes('open_attendance') ||
-          dayViewData.budget.budget_status === 'open_attendance'
-        ) && (
+        {view === 'day' && !isCEO && dayViewData?.budget?.warnings?.includes('open_attendance') && (
           <div className="flex items-center gap-3 rounded-2xl border border-sky-300 bg-sky-50 p-4 text-xs font-medium text-sky-900 shadow-sm">
             <Clock className="h-5 w-5 shrink-0 text-sky-600" />
             <div>
@@ -758,12 +960,20 @@ export default function Timesheet() {
           </div>
         )}
 
-        {view === 'day' && !isCEO && dayViewData?.budget && !(
-          dayViewData.budget.warnings?.includes('open_attendance') ||
-          dayViewData.budget.budget_status === 'open_attendance'
-        ) && (
+        {view === 'day' && !isCEO && dayViewData?.budget?.warnings?.includes('incomplete_break') && (
+          <div className="flex items-center gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs font-medium text-amber-900 shadow-sm">
+            <AlertCircle className="h-5 w-5 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-bold text-amber-950">Notice: Incomplete Break</p>
+              <p className="mt-0.5 text-amber-800">
+                An attendance break is currently open without an end time. Productive hours budget may update once the break ends.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {view === 'day' && !isCEO && dayViewData?.budget && !dayViewData.budget.warnings?.includes('open_attendance') && (
           dayViewData.budget.warnings?.includes('missing_attendance') ||
-          dayViewData.budget.budget_status === 'missing_attendance' ||
           (dayViewData.budget.budget_minutes === null && dayViewData.total_minutes > 0)
         ) && (
           <div className="flex items-center gap-3 rounded-2xl border border-sky-300 bg-sky-50 p-4 text-xs font-medium text-sky-900 shadow-sm">
@@ -817,14 +1027,24 @@ export default function Timesheet() {
             </div>
             <div className="flex items-center gap-3">
               {!isCEO && !isHR && (
-                <button
-                  type="button"
-                  disabled
-                  title="A correction request is already pending review"
-                  className="cursor-not-allowed rounded-xl border border-purple-200 bg-purple-100 px-3 py-1.5 text-xs font-bold text-purple-400 opacity-70 shadow-xs"
-                >
-                  Correction Pending
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled
+                    title="A correction request is already pending review"
+                    className="cursor-not-allowed rounded-xl border border-purple-200 bg-purple-100 px-3 py-1.5 text-xs font-bold text-purple-400 opacity-70 shadow-xs"
+                  >
+                    Correction Pending
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleWithdrawCorrection(currentCorrection.id)}
+                    disabled={isWithdrawingCorrection}
+                    className="rounded-xl border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50 transition shadow-xs disabled:opacity-50"
+                  >
+                    {isWithdrawingCorrection ? 'Withdrawing...' : 'Withdraw Correction'}
+                  </button>
+                </>
               )}
               <span className="rounded-xl bg-purple-600 px-3 py-1 text-xs font-bold text-white shadow-xs">
                 CORRECTION PENDING
@@ -924,10 +1144,16 @@ export default function Timesheet() {
             <div className="mb-4 flex items-center justify-between">
               <div>
                 <h2 className="text-[18px] font-bold text-[#111827]">
-                  {isCEO ? 'Log Executive Governance Session' : 'Log Work Session'}
+                  {editingSessionId
+                    ? 'Edit Work Session'
+                    : isCEO
+                    ? 'Log Executive Governance Session'
+                    : 'Log Work Session'}
                 </h2>
                 <p className="text-xs text-[#6b7280] mt-0.5">
-                  {isCEO
+                  {editingSessionId
+                    ? 'Update timesheet entry details (PATCH preserves project, task, and category).'
+                    : isCEO
                     ? 'Record executive leadership hours (counted only in your personal weekly total)'
                     : isHR
                     ? 'Log operational HR time (Human Resources / General Task by default)'
@@ -1023,10 +1249,10 @@ export default function Timesheet() {
                       setSelectedTaskId('')
                       setAvailableTasks([])
                     }}
-                    disabled={isLoadingProjects || userProjects.length === 0}
+                    disabled={isLoadingProjects || (userProjects.length === 0 && !selectedProjectId)}
                     className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-slate-50"
                   >
-                    {userProjects.length === 0 ? (
+                    {userProjects.length === 0 && !selectedProjectId ? (
                       <option value="">No assigned projects</option>
                     ) : (
                       <>
@@ -1036,6 +1262,10 @@ export default function Timesheet() {
                             {p.name || p.title}
                           </option>
                         ))}
+                        {selectedProjectId &&
+                          !userProjects.some((p) => String(p.id) === String(selectedProjectId)) && (
+                            <option value={selectedProjectId}>Project #{selectedProjectId}</option>
+                          )}
                       </>
                     )}
                   </select>
@@ -1049,17 +1279,22 @@ export default function Timesheet() {
               {!isCEO && (
                 <div className="md:col-span-1">
                   <label className="block text-[13px] font-semibold text-[#374151] mb-1.5">
-                    Task {isHR && <span className="text-xs font-normal text-slate-400">(Optional)</span>}
+                    Task{' '}
+                    {isHR && (
+                      <span className="text-xs font-normal text-slate-400">
+                        {selectedProjectId ? '(Required for Project)' : '(Optional for General HR)'}
+                      </span>
+                    )}
                   </label>
                   <select
                     value={selectedTaskId}
                     onChange={(e) => setSelectedTaskId(e.target.value)}
-                    disabled={!selectedProjectId || isLoadingTasks || availableTasks.length === 0}
+                    disabled={!selectedProjectId || isLoadingTasks || (availableTasks.length === 0 && !selectedTaskId)}
                     className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-slate-50"
                   >
                     {!selectedProjectId ? (
                       <option value="">{isHR ? 'General Task (Default)' : 'Select Project First'}</option>
-                    ) : availableTasks.length === 0 ? (
+                    ) : availableTasks.length === 0 && !selectedTaskId ? (
                       <option value="">No active tasks assigned to you</option>
                     ) : (
                       <>
@@ -1069,6 +1304,12 @@ export default function Timesheet() {
                             {t.name || t.title} ({t.status})
                           </option>
                         ))}
+                        {selectedTaskId &&
+                          !availableTasks.some((t) => String(t.id) === String(selectedTaskId)) && (
+                            <option value={selectedTaskId}>
+                              {editingTaskName || `Task #${selectedTaskId}`}
+                            </option>
+                          )}
                       </>
                     )}
                   </select>
@@ -1129,11 +1370,11 @@ export default function Timesheet() {
               <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={handleResetForm}
+                  onClick={() => handleResetForm(true)}
                   disabled={isSavingSession}
                   className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                 >
-                  Reset
+                  {editingSessionId ? 'Cancel Edit' : 'Reset'}
                 </button>
                 <button
                   type="submit"
@@ -1141,7 +1382,7 @@ export default function Timesheet() {
                   className="rounded-xl bg-[#2563eb] px-6 py-2 text-sm font-bold text-white shadow-sm hover:bg-[#1d4ed8] disabled:opacity-50 flex items-center gap-2"
                 >
                   {isSavingSession && <RefreshCw className="h-4 w-4 animate-spin" />}
-                  Save Entry
+                  {editingSessionId ? 'Update Entry' : 'Save Entry'}
                 </button>
               </div>
             </div>
@@ -1150,14 +1391,20 @@ export default function Timesheet() {
       </div>
     )}
 
-        {/* Calendar / Timeline View / Approvals View / Discrepancies View */}
-        {view === 'approvals' && (isTL || isCEO) ? (
+        {/* Calendar / Timeline View / Approvals View / Discrepancies View / Governance View */}
+        {view === 'governance' && (isHR || isCEO) ? (
+          <TimesheetGovernancePanel isHR={isHR} isCEO={isCEO} />
+        ) : view === 'approvals' && canAccessApprovals ? (
           <TLApprovalsQueue
             queue={approvalQueue}
+            reconciliations={pendingReconciliations}
+            userNamesById={userNamesById}
             isLoading={isLoadingQueue}
             error={queueError}
             onApprove={handleApproveSubmission}
             onReject={handleRejectSubmission}
+            onApproveReconciliation={handleApproveReconciliation}
+            onRejectReconciliation={handleRejectReconciliation}
             onRefresh={loadApprovalQueue}
             isDeciding={isDecidingSubmission}
             decisionError={decisionError}
@@ -1165,21 +1412,80 @@ export default function Timesheet() {
           />
         ) : view === 'discrepancies' ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <DiscrepancyFlagsList date={selectedDate} />
+            <DiscrepancyFlagsList date={selectedDate} currentUser={currentUser} />
           </div>
         ) : view === 'day' ? (
-          <DayCalendarView
-            dateStr={selectedDate}
-            dayName={currentDayName}
-            dayNum={currentDayNum}
-            dayData={dayViewData}
-            isLoading={isLoadingDay}
-            error={dayError}
-            onMoveDate={moveDate}
-            onGoToToday={goToToday}
-            onDeleteSession={isDayLocked ? null : handleDeleteSession}
-            deletingSessionId={deletingSessionId}
-          />
+          <>
+            <DayCalendarView
+              dateStr={selectedDate}
+              dayName={currentDayName}
+              dayNum={currentDayNum}
+              dayData={dayViewData}
+              isLoading={isLoadingDay}
+              error={dayError}
+              onMoveDate={moveDate}
+              onGoToToday={goToToday}
+              onEditSession={isDayLocked ? null : handleStartEditSession}
+              onDeleteSession={isDayLocked ? null : handleDeleteSession}
+              deletingSessionId={deletingSessionId}
+            />
+
+            {(dateCorrections.length > 1 || (dateCorrections.length === 1 && !hasPendingCorrection && !hasRejectedCorrection)) && (
+              <div className="rounded-2xl border border-[#e5e7eb] bg-white p-5 shadow-sm space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-[#111827]">
+                    Correction History for {selectedDate} ({dateCorrections.length})
+                  </h3>
+                </div>
+                <div className="space-y-2">
+                  {dateCorrections.map((corr) => {
+                    const st = String(corr.status || 'PENDING').toUpperCase()
+                    const badgeCls =
+                      st === 'APPROVED'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : st === 'REJECTED'
+                        ? 'bg-red-100 text-red-800'
+                        : st === 'WITHDRAWN'
+                        ? 'bg-slate-200 text-slate-700'
+                        : 'bg-purple-100 text-purple-800'
+                    return (
+                      <div
+                        key={corr.id}
+                        className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-slate-800">Correction #{corr.id}</span>
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeCls}`}>
+                              {st}
+                            </span>
+                          </div>
+                          {corr.reason && (
+                            <p className="text-slate-600">Reason: &ldquo;{corr.reason}&rdquo;</p>
+                          )}
+                          {st === 'REJECTED' && (corr.rejection_reason || corr.decision_reason) && (
+                            <p className="text-red-700 font-medium">
+                              TL Note: {corr.rejection_reason || corr.decision_reason}
+                            </p>
+                          )}
+                        </div>
+                        {st === 'PENDING' && !isCEO && !isHR && (
+                          <button
+                            type="button"
+                            onClick={() => handleWithdrawCorrection(corr.id)}
+                            disabled={isWithdrawingCorrection}
+                            className="self-start sm:self-center rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-bold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                          >
+                            Withdraw
+                          </button>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+          </>
         ) : (
           <WeekCalendarView
             weekDates={weekDates}
@@ -1225,13 +1531,9 @@ function computeDayLayoutCards(segments, hourHeight) {
     const endIso = seg.end_at || seg.end_instant
 
     let startHour = 9.0
-    try {
-      const sDate = new Date(startIso)
-      if (!isNaN(sDate.getTime())) {
-        startHour = sDate.getHours() + sDate.getMinutes() / 60
-      }
-    } catch {
-      startHour = 9.0
+    const startParts = getTimePartsInTimezone(startIso, seg.timezone_name || COMPANY_TIMEZONE)
+    if (startParts) {
+      startHour = startParts.hour + startParts.minute / 60
     }
 
     const calculatedMinutes = calculateMinutesFromInstants(startIso, endIso)
@@ -1275,6 +1577,7 @@ function DayCalendarView({
   error,
   onMoveDate,
   onGoToToday,
+  onEditSession,
   onDeleteSession,
   deletingSessionId,
 }) {
@@ -1311,12 +1614,14 @@ function DayCalendarView({
           </div>
           <div>
             <h3 className="text-base font-bold text-[#111827]">
-              {new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-US', {
-                weekday: 'long',
-                month: 'long',
-                day: 'numeric',
-                year: 'numeric',
-              })}
+              {dateStr
+                ? new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-US', {
+                    weekday: 'long',
+                    month: 'long',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })
+                : 'Loading company date...'}
             </h3>
             <p className="text-xs text-slate-500">
               Total Logged: <strong className="text-blue-600">{formatMinutes(dayData?.total_minutes || 0)}</strong>
@@ -1431,7 +1736,7 @@ function DayCalendarView({
 
                           {/* Start - End Range */}
                           <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
-                            {formatInstantRange(card.startIso, card.endIso)}
+                            {formatInstantRange(card.startIso, card.endIso, card.timezone_name)}
                           </span>
                         </div>
 
@@ -1439,6 +1744,16 @@ function DayCalendarView({
                           <span className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-0.5 text-xs font-bold text-emerald-800">
                             {formatMinutes(card.durationMinutes ?? card.duration_minutes ?? calculateMinutesFromInstants(card.startIso, card.endIso))}
                           </span>
+                          {onEditSession && (
+                            <button
+                              type="button"
+                              onClick={() => onEditSession(card)}
+                              className="rounded p-1 text-slate-400 hover:bg-blue-50 hover:text-blue-600 transition"
+                              title="Edit work session"
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </button>
+                          )}
                           {onDeleteSession && (
                             <button
                               type="button"

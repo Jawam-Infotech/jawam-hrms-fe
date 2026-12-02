@@ -16,10 +16,11 @@ vi.mock('../../services/api/index.js', () => ({
     getTasks: vi.fn(),
   },
   timesheetApi: {
-    getCurrentDate: vi.fn(),
+    getEmployeeDashboard: vi.fn(),
     getDayView: vi.fn(),
     getWeeklySummary: vi.fn(),
     createSession: vi.fn(),
+    updateSession: vi.fn(),
     deleteSession: vi.fn(),
     submitDay: vi.fn(),
     getOwnSubmissions: vi.fn(),
@@ -107,7 +108,7 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    timesheetApi.getCurrentDate.mockResolvedValue({ date: '2026-11-26' })
+    timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-26' })
     projectsApi.getProjects.mockResolvedValue({ results: sampleProjects })
     projectsApi.getTasks.mockResolvedValue({ results: sampleTasks })
     timesheetApi.getDayView.mockResolvedValue(sampleDayView)
@@ -125,11 +126,11 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     )
   }
 
-  it('initializes date from server current-date endpoint and filters active member projects', async () => {
+  it('initializes date from employee dashboard endpoint and filters active member projects (M-04)', async () => {
     renderTimesheet()
 
     await waitFor(() => {
-      expect(timesheetApi.getCurrentDate).toHaveBeenCalledTimes(1)
+      expect(timesheetApi.getEmployeeDashboard).toHaveBeenCalledTimes(1)
       expect(projectsApi.getProjects).toHaveBeenCalledTimes(1)
       expect(timesheetApi.getDayView).toHaveBeenCalledWith('2026-11-26')
     })
@@ -322,7 +323,7 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     renderTimesheet()
 
     await waitFor(() => {
-      expect(screen.getAllByText('Alpha Project').length).toBeGreaterThan(0)
+      expect(screen.getByTitle('Delete work session')).toBeDefined()
     })
 
     const deleteBtn = screen.getByTitle('Delete work session')
@@ -335,5 +336,76 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     })
 
     confirmSpy.mockRestore()
+  })
+
+  it('edits an existing unlocked session and sends full PATCH payload (H-03)', async () => {
+    timesheetApi.getDayView.mockResolvedValue({
+      date: '2026-11-26',
+      total_minutes: 120,
+      budget: { budget_minutes: 480, logged_minutes: 120, warnings: [] },
+      segments: [
+        {
+          id: 'sess-1',
+          start_at: '2026-11-26T09:30:00+05:30',
+          end_at: '2026-11-26T11:30:00+05:30',
+          duration_minutes: 120,
+          category: 'PROJECT',
+          project_id: 1,
+          project_name: 'Alpha Project',
+          task_id: 501,
+          task_name: 'Build Login API',
+          description: 'Implemented authentication flow',
+        },
+      ],
+    })
+    timesheetApi.updateSession.mockResolvedValue({ id: 'sess-1' })
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByTitle('Edit work session')).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByTitle('Edit work session'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Edit Work Session')).toBeDefined()
+      expect(screen.getByRole('button', { name: /Update Entry/i })).toBeDefined()
+    })
+
+    const endInput = screen.getByLabelText('End Time')
+    fireEvent.change(endInput, { target: { value: '12:00' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /Update Entry/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.updateSession).toHaveBeenCalledWith('sess-1', {
+        category: 'PROJECT',
+        project_id: 1,
+        task_id: 501,
+        start_at: '2026-11-26T09:30:00+05:30',
+        end_at: '2026-11-26T12:00:00+05:30',
+        description: 'Implemented authentication flow',
+      })
+    })
+  })
+
+  it('displays incomplete_break notice when backend returns incomplete_break warning (L-02)', async () => {
+    timesheetApi.getDayView.mockResolvedValue({
+      date: '2026-12-01',
+      total_minutes: 240,
+      budget: {
+        budget_minutes: 480,
+        logged_minutes: 240,
+        warnings: ['incomplete_break'],
+      },
+      segments: [],
+    })
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByText(/Notice: Incomplete Break/i)).toBeDefined()
+    })
   })
 })

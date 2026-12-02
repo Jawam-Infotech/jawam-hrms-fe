@@ -6,12 +6,7 @@ import { TIMESHEET_ENDPOINTS } from './endpoints.js'
  * Implements all endpoints from frontend-api-contract.md
  */
 export const timesheetApi = {
-  // 1. Timezone & Current Date (§5)
-  getCurrentDate: async () => {
-    const response = await api.get(TIMESHEET_ENDPOINTS.currentDate)
-    return response.data
-  },
-
+  // 1. Timezone Schedule
   getTimezoneSchedule: async () => {
     const response = await api.get(TIMESHEET_ENDPOINTS.timezoneSchedule)
     return response.data
@@ -116,9 +111,19 @@ export const timesheetApi = {
     return response.data
   },
 
+  withdrawCorrection: async (correctionId) => {
+    const response = await api.post(TIMESHEET_ENDPOINTS.correctionWithdraw(correctionId))
+    return response.data
+  },
+
   getDiscrepancies: async (params = {}) => {
     const endpoint = TIMESHEET_ENDPOINTS.discrepancyFlags || TIMESHEET_ENDPOINTS.discrepancies
     const response = await api.get(endpoint, { params })
+    return response.data
+  },
+
+  getReconciliations: async (params = {}) => {
+    const response = await api.get(TIMESHEET_ENDPOINTS.reconciliations, { params })
     return response.data
   },
 
@@ -130,20 +135,33 @@ export const timesheetApi = {
     return response.data
   },
 
+  decideReconciliation: async (reconciliationId, { action, reason = '' } = {}) => {
+    const response = await api.post(
+      TIMESHEET_ENDPOINTS.reconciliationDecision(reconciliationId),
+      {
+        action,
+        reason,
+      }
+    )
+    return response.data
+  },
+
   // 7. Designations & Missing Manager Flags (§9)
-  proposeDesignation: async ({ tl_id, designated_tl_id }) => {
-    const response = await api.post(TIMESHEET_ENDPOINTS.designationPropose, {
-      tl_id,
-      designated_tl_id,
+  getDesignations: async () => {
+    const response = await api.get(TIMESHEET_ENDPOINTS.designations)
+    return response.data
+  },
+
+  proposeDesignation: async ({ subject_employee_id, designee_id }) => {
+    const response = await api.post(TIMESHEET_ENDPOINTS.designations, {
+      subject_employee_id: Number(subject_employee_id),
+      designee_id: Number(designee_id),
     })
     return response.data
   },
 
-  confirmDesignation: async ({ designation_id, decision }) => {
-    const response = await api.post(TIMESHEET_ENDPOINTS.designationConfirm, {
-      designation_id,
-      decision,
-    })
+  confirmDesignation: async (designationId) => {
+    const response = await api.post(TIMESHEET_ENDPOINTS.designationConfirm(designationId))
     return response.data
   },
 
@@ -152,11 +170,11 @@ export const timesheetApi = {
     return response.data
   },
 
-  resolveMissingManagerFlag: async (flagId, { assigned_tl_id, note }) => {
+  resolveMissingManagerFlag: async (flagId, { new_reporting_manager_id, note = '' }) => {
     const response = await api.post(
       TIMESHEET_ENDPOINTS.missingManagerResolve(flagId),
       {
-        assigned_tl_id,
+        new_reporting_manager_id: Number(new_reporting_manager_id),
         note,
       }
     )

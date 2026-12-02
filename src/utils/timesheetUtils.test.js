@@ -4,6 +4,8 @@ import {
   calculateMinutesFromInstants,
   calculateMinutesFromTimeStrings,
   formatMinutes,
+  getTimePartsInTimezone,
+  getTimesheetErrorMessage,
   mapTimesheetApiError,
   DEFAULT_TIMEZONE_OFFSET,
 } from './timesheetUtils.js'
@@ -66,5 +68,20 @@ describe('timesheetUtils', () => {
     expect(res.fieldErrors.project_id).toBe('This field is required.')
     expect(res.fieldErrors.task_id).toBe('This field is required.')
     expect(res.message).toContain('project_id')
+  })
+
+  it('extracts hour and minute in company timezone and maps new backend error codes (L-03, L-07)', () => {
+    const parts = getTimePartsInTimezone('2026-12-01T04:00:00Z', 'Asia/Kolkata')
+    expect(parts).toEqual({ hour: 9, minute: 30, hhmm: '09:30' })
+
+    expect(
+      getTimesheetErrorMessage({ response: { data: { code: 'reviewer_unavailable', detail: 'raw' } } })
+    ).toContain('No reporting manager')
+    expect(
+      getTimesheetErrorMessage({ response: { data: { code: 'stale_reconciliation', detail: 'raw' } } })
+    ).toContain('already been updated')
+    expect(
+      getTimesheetErrorMessage({ response: { data: { code: 'not_pending', detail: 'raw' } } })
+    ).toContain('no longer in pending status')
   })
 })

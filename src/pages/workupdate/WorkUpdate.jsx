@@ -1,176 +1,330 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import DashboardLayout from '../../layouts/DashboardLayout'
 import StatusBadge from '../../components/ui/StatusBadge.jsx'
-import {
-  getHRTasks,
-  getHRUpdates,
-  recordHRUpdate,
-  addHRTask,
-} from '../../utils/hrWorkUpdateStore.js'
-import { dispatchProjectNotification } from '../../utils/projectNotificationService.js'
+import { hrOpsApi, timesheetApi } from '../../services/api/index.js'
+import { getTimesheetErrorMessage } from '../../utils/timesheetUtils.js'
 
+/**
+ * HR Work Update & HR Operations Workspace (C-01)
+ * Integrates live backend APIs:
+ * - GET / POST / PATCH /hr-ops/work-items/ + complete/cancel
+ * - GET /hr-ops/directives/ + accept, clarify, completion-request (multipart), cancel-request
+ * - GET / POST /hr-ops/work-updates/ + /hr-ops/work-updates/amend/
+ * - GET /hr-ops/completions/{id}/evidence/ & GET /hr-ops/evidence/{id}/download/
+ */
 function WorkUpdate() {
-  const [tasks, setTasks] = useState(() => getHRTasks())
-  const [updates, setUpdates] = useState(() => getHRUpdates())
-  const [selectedTask, setSelectedTask] = useState(null)
-  const [activeTab, setActiveTab] = useState('TASKS') // 'TASKS' | 'HISTORY'
-  const [isAddInitiativeModalOpen, setIsAddInitiativeModalOpen] = useState(false)
+  const [directives, setDirectives] = useState([])
+  const [workItems, setWorkItems] = useState([])
+  const [updates, setUpdates] = useState([])
+  const [companyDate, setCompanyDate] = useState('')
+  const [isLoading, setIsLoading] = useState(true)
+  const [loadError, setLoadError] = useState(null)
+
+  const [activeTab, setActiveTab] = useState('DIRECTIVES') // 'DIRECTIVES' | 'WORK_ITEMS' | 'HISTORY'
   const [successBanner, setSuccessBanner] = useState('')
+  const [actionError, setActionError] = useState('')
 
-  const [formState, setFormState] = useState({
-    todayContribution: '',
-    todayWork: '',
-    blockers: '',
-    tomorrowPlan: '',
-    status: 'In Progress',
-    attachment: null,
+  // Daily Work Update / Amend Modal
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false)
+  const [isAmendMode, setIsAmendMode] = useState(false)
+  const [isSubmittingUpdate, setIsSubmittingUpdate] = useState(false)
+  const [updateForm, setUpdateForm] = useState({
+    date: '',
+    today_summary: '',
+    tomorrow_plan: '',
+    directive_id: '',
+    percentage: '50',
+    directive_summary: '',
+    next_action: '',
+    work_item_id: '',
+    work_item_summary: '',
+    blocker_summary: '',
   })
 
-  // New self-directed initiative form
-  const [newInitiativeForm, setNewInitiativeForm] = useState({
-    name: '',
-    department: 'HR Operations',
-    priority: 'Medium',
-    instructions: '',
-  })
+  // Create / Edit Work Item Modal
+  const [isWorkItemModalOpen, setIsWorkItemModalOpen] = useState(false)
+  const [editingWorkItem, setEditingWorkItem] = useState(null)
+  const [workItemForm, setWorkItemForm] = useState({ title: '', description: '' })
+  const [isSavingWorkItem, setIsSavingWorkItem] = useState(false)
 
-  const loadData = () => {
-    setTasks(getHRTasks())
-    setUpdates(getHRUpdates())
-  }
+  // Directive Action Modal (clarify, cancel-request, completion-request multipart)
+  const [directiveModal, setDirectiveModal] = useState(null) // { directive, action }
+  const [directiveInputText, setDirectiveInputText] = useState('')
+  const [completionFiles, setCompletionFiles] = useState([])
+  const [isActingDirective, setIsActingDirective] = useState(false)
 
-  useEffect(() => {
-    const handleStorageChange = (e) => {
-      if (
-        !e.key ||
-        e.key === 'jawam_hr_tasks_v1' ||
-        e.key === 'jawam_hr_work_updates_v1'
-      ) {
-        loadData()
-      }
-    }
-    window.addEventListener('storage', handleStorageChange)
-    return () => window.removeEventListener('storage', handleStorageChange)
+  // Evidence viewer modal
+  const [evidenceState, setEvidenceState] = useState(null) // { completionId, items, loading, error }
+
+  const [reloadTick, setReloadTick] = useState(0)
+
+  const loadAllData = useCallback(() => {
+    setIsLoading(true)
+    setLoadError(null)
+    setReloadTick((t) => t + 1)
   }, [])
 
-  const openModal = (task) => {
-    setSelectedTask(task)
-    setFormState({
-      todayContribution: `${task.progress}%`,
-      todayWork: `Updated ${task.name} activities and milestones.`,
-      blockers: task.status === 'Blocked' ? 'Awaiting CEO / management approvals.' : '',
-      tomorrowPlan: `Continue execution on ${task.name}.`,
-      status: task.status || 'In Progress',
-      attachment: null,
-    })
-  }
+  useEffect(() => {
+    let isMounted = true
+    Promise.all([
+      hrOpsApi.getDirectives(),
+      hrOpsApi.getWorkItems(),
+      hrOpsApi.getWorkUpdates(),
+      timesheetApi.getEmployeeDashboard().catch(() => null),
+    ])
+      .then(([dirRes, itemRes, updRes, empDash]) => {
+        if (!isMounted) return
+        const dirs = Array.isArray(dirRes) ? dirRes : (dirRes?.results || [])
+        const items = Array.isArray(itemRes) ? itemRes : (itemRes?.results || [])
+        const upds = Array.isArray(updRes) ? updRes : (updRes?.results || [])
 
-  const closeModal = () => {
-    setSelectedTask(null)
-  }
-
-  const handleFieldChange = (key, value) => {
-    setFormState((current) => ({ ...current, [key]: value }))
-  }
-
-  const handleSaveUpdate = () => {
-    if (!selectedTask) return
-
-    const parsedProgress =
-      parseInt(String(formState.todayContribution).replace(/[^0-9]/g, ''), 10) ||
-      selectedTask.progress
-
-    recordHRUpdate({
-      taskId: selectedTask.id,
-      taskName: selectedTask.name,
-      department: selectedTask.department || 'HR Operations',
-      progress: Math.min(100, Math.max(0, parsedProgress)),
-      status: formState.status,
-      todayContribution: formState.todayContribution,
-      todayWork: formState.todayWork,
-      blockers: formState.blockers,
-      tomorrowPlan: formState.tomorrowPlan,
-    })
-
-    loadData()
-    closeModal()
-
-    setSuccessBanner(
-      `Daily work update for "${selectedTask.name}" has been submitted directly to CEO Gaurav Pandey.`
-    )
-    dispatchProjectNotification({
-      title: '📝 HR Work Update Submitted',
-      message: `Work update for "${selectedTask.name}" submitted directly to CEO.`,
-      type: 'info',
-      targetRole: 'CEO',
-      link: '/workupdate',
-    })
-    setTimeout(() => {
-      setSuccessBanner('')
-    }, 6000)
-  }
-
-  const handleAddInitiative = (e) => {
-    e.preventDefault()
-    if (!newInitiativeForm.name.trim()) return
-
-    const initiativeName = newInitiativeForm.name.trim()
-    addHRTask({
-      name: initiativeName,
-      department: newInitiativeForm.department,
-      priority: newInitiativeForm.priority,
-      instructions: newInitiativeForm.instructions.trim(),
-      assignedBy: 'Self (HR Initiative)',
-    })
-
-    loadData()
-    setIsAddInitiativeModalOpen(false)
-    setNewInitiativeForm({
-      name: '',
-      department: 'HR Operations',
-      priority: 'Medium',
-      instructions: '',
-    })
-
-    setSuccessBanner('New HR initiative added to your board.')
-    dispatchProjectNotification({
-      title: '✨ New Initiative Created',
-      message: `HR initiative "${initiativeName}" was registered on the board.`,
-      type: 'info',
-      targetRole: 'ALL',
-      link: '/workupdate',
-    })
-    setTimeout(() => {
-      setSuccessBanner('')
-    }, 5000)
-  }
-
-  const activeTasksCount = tasks.filter((t) => t.status !== 'Completed').length
-  const completedCount = tasks.filter((t) => t.status === 'Completed').length
-  const inProgressCount = tasks.filter((t) => t.status === 'In Progress').length
-  const blockedCount = tasks.filter((t) => t.status === 'Blocked').length
-
-  const stats = [
-    { label: 'Assigned Task', value: `${activeTasksCount} Active`, color: 'text-[#3b82f6]', icon: '📌' },
-    { label: 'Completed Task', value: `${completedCount}`, color: 'text-[#10b981]', icon: '✅' },
-    { label: 'In Process Task', value: `${inProgressCount}`, color: 'text-[#f59e0b]', icon: '⏳' },
-    { label: 'Blocked Task', value: `${blockedCount}`, color: 'text-[#ef4444]', icon: '🚫' },
-  ]
-
-  const formatUpdateDate = (isoString) => {
-    if (!isoString) return 'Just now'
-    try {
-      const d = new Date(isoString)
-      return d.toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
+        setDirectives(dirs)
+        setWorkItems(items)
+        setUpdates(upds)
+        setLoadError(null)
+        if (empDash?.date) {
+          setCompanyDate(empDash.date)
+        }
       })
-    } catch {
-      return isoString
+      .catch((err) => {
+        if (!isMounted) return
+        setLoadError(getTimesheetErrorMessage(err, 'Failed to load HR operations data from server.'))
+      })
+      .finally(() => {
+        if (isMounted) setIsLoading(false)
+      })
+    return () => {
+      isMounted = false
+    }
+  }, [reloadTick])
+
+  const showSuccess = (msg) => {
+    setActionError('')
+    setSuccessBanner(msg)
+  }
+
+  const handleOpenDailyUpdate = (amend = false, preselectedDirective = null, preselectedWorkItem = null) => {
+    setActionError('')
+    setIsAmendMode(amend)
+    setUpdateForm({
+      date: companyDate || '',
+      today_summary: '',
+      tomorrow_plan: '',
+      directive_id: preselectedDirective?.id ? String(preselectedDirective.id) : '',
+      percentage: preselectedDirective?.progress != null ? String(preselectedDirective.progress) : '50',
+      directive_summary: '',
+      next_action: '',
+      work_item_id: preselectedWorkItem?.id ? String(preselectedWorkItem.id) : '',
+      work_item_summary: '',
+      blocker_summary: '',
+    })
+    setIsUpdateModalOpen(true)
+  }
+
+  const handleSubmitDailyUpdate = async (e) => {
+    e.preventDefault()
+    setActionError('')
+    if (!updateForm.date) {
+      setActionError('Please enter the update date.')
+      return
+    }
+    if (!updateForm.today_summary.trim()) {
+      setActionError("Today's summary is required.")
+      return
+    }
+
+    const payload = {
+      date: updateForm.date,
+      today_summary: updateForm.today_summary.trim(),
+      tomorrow_plan: updateForm.tomorrow_plan.trim(),
+      progress_entries: updateForm.directive_id
+        ? [
+            {
+              directive_id: Number(updateForm.directive_id),
+              percentage: Math.min(100, Math.max(0, Number(updateForm.percentage) || 0)),
+              work_summary: updateForm.directive_summary.trim() || updateForm.today_summary.trim(),
+              next_action: updateForm.next_action.trim(),
+            },
+          ]
+        : [],
+      work_item_entries: updateForm.work_item_id
+        ? [
+            {
+              work_item_id: Number(updateForm.work_item_id),
+              work_summary: updateForm.work_item_summary.trim() || updateForm.today_summary.trim(),
+            },
+          ]
+        : [],
+      blockers: updateForm.blocker_summary.trim()
+        ? [
+            {
+              summary: updateForm.blocker_summary.trim(),
+              directive_id: updateForm.directive_id ? Number(updateForm.directive_id) : null,
+              work_item_id: updateForm.work_item_id ? Number(updateForm.work_item_id) : null,
+            },
+          ]
+        : [],
+    }
+
+    setIsSubmittingUpdate(true)
+    try {
+      const res = isAmendMode
+        ? await hrOpsApi.amendWorkUpdate(payload)
+        : await hrOpsApi.submitWorkUpdate(payload)
+      setIsUpdateModalOpen(false)
+      showSuccess(
+        `Daily work update ${isAmendMode ? 'amended' : 'submitted'} for ${res?.date || payload.date}${res?.late ? ' (Marked Late)' : ''}.`
+      )
+      await loadAllData()
+    } catch (err) {
+      setActionError(getTimesheetErrorMessage(err, 'Failed to submit daily work update.'))
+    } finally {
+      setIsSubmittingUpdate(false)
     }
   }
+
+  // Work Items CRUD + complete/cancel
+  const handleSaveWorkItem = async (e) => {
+    e.preventDefault()
+    setActionError('')
+    if (!workItemForm.title.trim()) {
+      setActionError('Work item title is required.')
+      return
+    }
+    setIsSavingWorkItem(true)
+    try {
+      if (editingWorkItem) {
+        await hrOpsApi.updateWorkItem(editingWorkItem.id, {
+          title: workItemForm.title.trim(),
+          description: workItemForm.description.trim(),
+        })
+        showSuccess('Work item updated.')
+      } else {
+        await hrOpsApi.createWorkItem({
+          title: workItemForm.title.trim(),
+          description: workItemForm.description.trim(),
+        })
+        showSuccess('Work item created.')
+      }
+      setIsWorkItemModalOpen(false)
+      setEditingWorkItem(null)
+      setWorkItemForm({ title: '', description: '' })
+      await loadAllData()
+    } catch (err) {
+      setActionError(getTimesheetErrorMessage(err, 'Failed to save work item.'))
+    } finally {
+      setIsSavingWorkItem(false)
+    }
+  }
+
+  const handleWorkItemStatusAction = async (item, action) => {
+    setActionError('')
+    let payload = {}
+    if (action === 'cancel') {
+      const reason = typeof window !== 'undefined' ? window.prompt('Enter cancellation reason:') : 'Cancelled'
+      if (!reason || !reason.trim()) return
+      payload = { reason: reason.trim() }
+    }
+    try {
+      await hrOpsApi.actOnWorkItem(item.id, action, payload)
+      showSuccess(`Work item "${item.title}" ${action === 'complete' ? 'completed' : 'cancelled'}.`)
+      await loadAllData()
+    } catch (err) {
+      setActionError(getTimesheetErrorMessage(err, `Failed to ${action} work item.`))
+    }
+  }
+
+  // Directive Actions (accept, clarify, completion-request, cancel-request)
+  const handleAcceptDirective = async (directive) => {
+    setActionError('')
+    try {
+      await hrOpsApi.actOnDirective(directive.id, 'accept')
+      showSuccess(`Directive "${directive.title}" accepted.`)
+      await loadAllData()
+    } catch (err) {
+      setActionError(getTimesheetErrorMessage(err, 'Failed to accept directive.'))
+    }
+  }
+
+  const handleSubmitDirectiveAction = async (e) => {
+    e.preventDefault()
+    if (!directiveModal) return
+    const { directive, action } = directiveModal
+    setActionError('')
+
+    if ((action === 'clarify' || action === 'cancel-request') && !directiveInputText.trim()) {
+      setActionError('Please enter a reason or note.')
+      return
+    }
+
+    setIsActingDirective(true)
+    try {
+      if (action === 'clarify') {
+        await hrOpsApi.actOnDirective(directive.id, 'clarify', { note: directiveInputText.trim() })
+        showSuccess(`Clarification requested for "${directive.title}".`)
+      } else if (action === 'cancel-request') {
+        await hrOpsApi.actOnDirective(directive.id, 'cancel-request', { reason: directiveInputText.trim() })
+        showSuccess(`Cancellation request submitted for "${directive.title}".`)
+      } else if (action === 'completion-request') {
+        await hrOpsApi.requestDirectiveCompletion(directive.id, {
+          summary: directiveInputText.trim(),
+          files: completionFiles,
+        })
+        showSuccess(`Completion request submitted for "${directive.title}".`)
+      }
+      setDirectiveModal(null)
+      setDirectiveInputText('')
+      setCompletionFiles([])
+      await loadAllData()
+    } catch (err) {
+      setActionError(getTimesheetErrorMessage(err, 'Directive action failed.'))
+    } finally {
+      setIsActingDirective(false)
+    }
+  }
+
+  const handleViewCompletionEvidence = async (completionId) => {
+    setEvidenceState({ completionId, items: [], loading: true, error: null })
+    try {
+      const res = await hrOpsApi.getCompletionEvidence(completionId)
+      const list = Array.isArray(res) ? res : (res?.results || [])
+      setEvidenceState({ completionId, items: list, loading: false, error: null })
+    } catch (err) {
+      setEvidenceState({
+        completionId,
+        items: [],
+        loading: false,
+        error: getTimesheetErrorMessage(err, 'Failed to load completion evidence.'),
+      })
+    }
+  }
+
+  const handleDownloadEvidence = async (ev) => {
+    try {
+      const blob = await hrOpsApi.downloadEvidence(ev.id)
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = ev.filename || ev.file_name || `evidence-${ev.id}`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (err) {
+      setActionError(getTimesheetErrorMessage(err, 'Failed to download evidence file.'))
+    }
+  }
+
+  const activeDirCount = directives.filter((d) => !['COMPLETED', 'CANCELLED', 'ARCHIVED'].includes(String(d.status || '').toUpperCase())).length
+  const completedDirCount = directives.filter((d) => String(d.status || '').toUpperCase() === 'COMPLETED').length
+  const activeWorkItemsCount = workItems.filter((w) => String(w.status || '').toUpperCase() === 'ACTIVE').length
+
+  const stats = [
+    { label: 'Active Directives', value: `${activeDirCount}`, color: 'text-[#3b82f6]', icon: '📌' },
+    { label: 'Completed Directives', value: `${completedDirCount}`, color: 'text-[#10b981]', icon: '✅' },
+    { label: 'Active Work Items', value: `${activeWorkItemsCount}`, color: 'text-[#f59e0b]', icon: '🛠️' },
+    { label: 'Work Updates', value: `${updates.length}`, color: 'text-[#6366f1]', icon: '📝' },
+  ]
 
   return (
     <DashboardLayout>
@@ -178,35 +332,54 @@ function WorkUpdate() {
         {/* Header */}
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h1 className="text-[32px] font-black text-[#111827]">Work Update</h1>
+            <h1 className="text-[32px] font-black text-[#111827]">Work Update &amp; HR Ops</h1>
             <p className="text-[16px] text-[#5f6679] mt-1">
-              Submit your daily HR operations progress directly to CEO Gaurav Pandey
+              Manage assigned CEO directives, HR work items, and daily operations submissions.
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <button
               type="button"
-              onClick={() => setIsAddInitiativeModalOpen(true)}
+              onClick={() => {
+                setEditingWorkItem(null)
+                setWorkItemForm({ title: '', description: '' })
+                setIsWorkItemModalOpen(true)
+              }}
+              className="rounded-full border border-slate-300 bg-white px-5 py-2.5 text-xs font-black text-slate-800 hover:bg-slate-50 transition shadow-sm"
+            >
+              + New Work Item
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenDailyUpdate(true)}
+              className="rounded-full border border-blue-200 bg-blue-50 px-5 py-2.5 text-xs font-black text-blue-700 hover:bg-blue-100 transition shadow-sm"
+            >
+              Amend Daily Update
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenDailyUpdate(false)}
               className="rounded-full bg-[#111827] px-6 py-2.5 text-xs font-black text-white hover:bg-black transition shadow-sm"
             >
-              + Log HR Initiative
+              + Submit Daily Update
             </button>
           </div>
         </div>
 
-        {/* Success Alert Banner */}
+        {(loadError || actionError) && (
+          <div className="flex items-center justify-between rounded-2xl border border-red-200 bg-red-50 px-5 py-3.5 text-red-800 text-xs font-semibold">
+            <span>{actionError || loadError}</span>
+            <button type="button" onClick={loadAllData} className="rounded-lg border border-red-300 bg-white px-3 py-1 font-bold">
+              Retry
+            </button>
+          </div>
+        )}
+
         {successBanner && (
-          <div className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-emerald-800 shadow-sm animate-fadeIn">
-            <div className="flex items-center gap-3">
-              <span className="text-lg">✅</span>
-              <p className="text-xs font-bold">{successBanner}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSuccessBanner('')}
-              className="text-emerald-700 hover:text-emerald-900 font-bold"
-            >
+          <div className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 text-emerald-800 shadow-sm">
+            <p className="text-xs font-bold">{successBanner}</p>
+            <button type="button" onClick={() => setSuccessBanner('')} className="text-emerald-700 hover:text-emerald-900 font-bold">
               ✕
             </button>
           </div>
@@ -219,463 +392,535 @@ function WorkUpdate() {
               <div className="flex items-center justify-between gap-4">
                 <div className="rounded-2xl bg-[#eef2ff] p-3 text-[20px]">{stat.icon}</div>
                 <div className="text-right">
-                  <p className="text-[19px] font-semibold pr-4">{stat.label}</p>
-                  <p className={`mt-3 text-[20px] pr-[65px] text-left font-black ${stat.color}`}>{stat.value}</p>
+                  <p className="text-[16px] font-semibold text-slate-700">{stat.label}</p>
+                  <p className={`mt-2 text-[22px] font-black ${stat.color}`}>{stat.value}</p>
                 </div>
               </div>
             </div>
           ))}
         </div>
 
-        {/* Tab Selection */}
-        <div className="flex items-center gap-2 border-b border-[#e5e7eb] pb-3">
+        {/* Tabs */}
+        <div className="flex items-center gap-2 border-b border-[#e5e7eb] pb-3 flex-wrap">
           <button
             type="button"
-            onClick={() => setActiveTab('TASKS')}
+            onClick={() => setActiveTab('DIRECTIVES')}
             className={`rounded-full px-5 py-2 text-xs font-black transition ${
-              activeTab === 'TASKS'
-                ? 'bg-[#3b82f6] text-white shadow-sm'
-                : 'text-[#6b7280] hover:bg-[#f1f5f9]'
+              activeTab === 'DIRECTIVES' ? 'bg-[#3b82f6] text-white shadow-sm' : 'text-[#6b7280] hover:bg-[#f1f5f9]'
             }`}
           >
-            Assigned HR Directives ({tasks.length})
+            Assigned Directives ({directives.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('WORK_ITEMS')}
+            className={`rounded-full px-5 py-2 text-xs font-black transition ${
+              activeTab === 'WORK_ITEMS' ? 'bg-[#3b82f6] text-white shadow-sm' : 'text-[#6b7280] hover:bg-[#f1f5f9]'
+            }`}
+          >
+            HR Work Items ({workItems.length})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('HISTORY')}
             className={`rounded-full px-5 py-2 text-xs font-black transition ${
-              activeTab === 'HISTORY'
-                ? 'bg-[#3b82f6] text-white shadow-sm'
-                : 'text-[#6b7280] hover:bg-[#f1f5f9]'
+              activeTab === 'HISTORY' ? 'bg-[#3b82f6] text-white shadow-sm' : 'text-[#6b7280] hover:bg-[#f1f5f9]'
             }`}
           >
-            My Submission History ({updates.length})
+            Work Updates ({updates.length})
           </button>
         </div>
 
-        {/* Tab 1: Assigned Tasks Table */}
-        {activeTab === 'TASKS' && (
-          <div className="overflow-x-auto rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm">
-            <div className="mb-6 flex items-center justify-between">
-              <div>
-                <h2 className="text-[18px] font-black text-[#111827]">
-                  Assigned HR Tasks &amp; Initiatives
-                </h2>
-                <p className="text-xs text-[#6b7280] mt-0.5">
-                  Directives assigned by CEO Gaurav Pandey and ongoing HR operational tasks
-                </p>
+        {/* Tab 1: Directives */}
+        {activeTab === 'DIRECTIVES' && (
+          <div className="space-y-4">
+            {isLoading && directives.length === 0 ? (
+              <div className="rounded-[24px] border border-[#e5e7eb] bg-white p-10 text-center text-xs text-slate-500">
+                Loading directives...
               </div>
-            </div>
-
-            <table className="min-w-full text-left text-[14px]">
-              <thead>
-                <tr className="border-b border-[#e5e7eb] text-[#6b7280]">
-                  <th className="px-6 py-4 font-semibold">Task Name</th>
-                  <th className="px-6 py-4 font-semibold">Department / Domain</th>
-                  <th className="px-6 py-4 font-semibold">Assigned By</th>
-                  <th className="px-6 py-4 font-semibold">Progress</th>
-                  <th className="px-6 py-4 font-semibold">Status</th>
-                  <th className="px-6 py-4 font-semibold">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tasks.map((task) => (
-                  <tr key={task.id} className="border-b border-[#f1f5f9] hover:bg-[#f8fafc]">
-                    <td className="px-6 py-4">
-                      <p className="font-bold text-[#111827]">{task.name}</p>
-                      {task.priority && (
-                        <span
-                          className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                            task.priority === 'High'
-                              ? 'bg-rose-50 text-rose-700'
-                              : 'bg-amber-50 text-amber-700'
-                          }`}
-                        >
-                          {task.priority} Priority
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 text-[#475569] font-medium">
-                      {task.department || 'HR Operations'}
-                    </td>
-                    <td className="px-6 py-4 text-xs font-bold text-[#6b7280]">
-                      {task.assignedBy || 'CEO Gaurav Pandey'}
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-black text-[#111827] min-w-[32px]">
-                          {task.progress}%
-                        </span>
-                        <div className="h-2 w-20 rounded-full bg-[#e5e7eb] overflow-hidden">
-                          <div
-                            className={`h-full ${
-                              task.status === 'Completed'
-                                ? 'bg-emerald-500'
-                                : task.status === 'Blocked'
-                                  ? 'bg-rose-500'
-                                  : 'bg-blue-600'
-                            }`}
-                            style={{ width: `${task.progress}%` }}
-                          />
+            ) : directives.length === 0 ? (
+              <div className="rounded-[24px] border border-[#e5e7eb] bg-white p-10 text-center text-xs text-slate-400">
+                No directives assigned to you right now.
+              </div>
+            ) : (
+              directives.map((dir) => {
+                const st = String(dir.status || '').toUpperCase()
+                const completionId = dir.latest_completion_id || dir.completion_id || dir.completion_requests?.[0]?.id
+                return (
+                  <div key={dir.id} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                            {dir.domain || 'HR'}
+                          </span>
+                          {dir.priority && (
+                            <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-[10px] font-bold text-rose-700">
+                              {dir.priority}
+                            </span>
+                          )}
+                          <StatusBadge status={dir.status} />
+                          {dir.due_date && (
+                            <span className="text-[11px] font-semibold text-slate-500">Due: {dir.due_date}</span>
+                          )}
                         </div>
+                        <h3 className="text-base font-black text-[#111827]">{dir.title}</h3>
+                        {dir.guidance && <p className="text-xs text-slate-600">{dir.guidance}</p>}
                       </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <StatusBadge status={(task.isRejected || task.rework_count > 0 || task.reworkCount > 0) ? 'REJECTED' : task.status} />
-                    </td>
-                    <td className="px-6 py-4">
-                      <button
-                        type="button"
-                        onClick={() => openModal(task)}
-                        className="rounded-full bg-[#2563eb] px-5 py-2 text-[13px] font-bold text-white transition-all hover:bg-[#1d4ed8] shadow-sm"
-                      >
-                        Update
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+
+                      <div className="flex items-center gap-2 flex-wrap shrink-0">
+                        {st === 'ASSIGNED' && (
+                          <button
+                            type="button"
+                            onClick={() => handleAcceptDirective(dir)}
+                            className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                          >
+                            Accept
+                          </button>
+                        )}
+                        {['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'REOPENED'].includes(st) && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDailyUpdate(false, dir)}
+                              className="rounded-full bg-[#2563eb] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#1d4ed8]"
+                            >
+                              Log Update
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDirectiveModal({ directive: dir, action: 'clarify' })
+                                setDirectiveInputText('')
+                              }}
+                              className="rounded-full border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                            >
+                              Clarify
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDirectiveModal({ directive: dir, action: 'completion-request' })
+                                setDirectiveInputText('')
+                                setCompletionFiles([])
+                              }}
+                              className="rounded-full border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                            >
+                              Request Completion
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDirectiveModal({ directive: dir, action: 'cancel-request' })
+                                setDirectiveInputText('')
+                              }}
+                              className="rounded-full border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                            >
+                              Cancel Request
+                            </button>
+                          </>
+                        )}
+                        {completionId && (
+                          <button
+                            type="button"
+                            onClick={() => handleViewCompletionEvidence(completionId)}
+                            className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                          >
+                            Evidence
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })
+            )}
           </div>
         )}
 
-        {/* Tab 2: Submission History */}
+        {/* Tab 2: Work Items */}
+        {activeTab === 'WORK_ITEMS' && (
+          <div className="space-y-3">
+            {workItems.length === 0 ? (
+              <div className="rounded-[24px] border border-[#e5e7eb] bg-white p-10 text-center text-xs text-slate-400">
+                No HR work items yet. Click &ldquo;+ New Work Item&rdquo; to create one.
+              </div>
+            ) : (
+              workItems.map((item) => {
+                const isActive = String(item.status || '').toUpperCase() === 'ACTIVE'
+                return (
+                  <div
+                    key={item.id}
+                    className="rounded-[24px] border border-[#e5e7eb] bg-white p-5 shadow-sm flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-black text-[#111827]">{item.title}</h3>
+                        <StatusBadge status={item.status} />
+                      </div>
+                      {item.description && <p className="text-xs text-slate-600">{item.description}</p>}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap shrink-0">
+                      {isActive && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDailyUpdate(false, null, item)}
+                            className="rounded-full bg-[#2563eb] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#1d4ed8]"
+                          >
+                            Log Update
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingWorkItem(item)
+                              setWorkItemForm({ title: item.title || '', description: item.description || '' })
+                              setIsWorkItemModalOpen(true)
+                            }}
+                            className="rounded-full border border-slate-200 px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleWorkItemStatusAction(item, 'complete')}
+                            className="rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            Complete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleWorkItemStatusAction(item, 'cancel')}
+                            className="rounded-full border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        )}
+
+        {/* Tab 3: Work Updates History */}
         {activeTab === 'HISTORY' && (
           <div className="space-y-4">
             {updates.length === 0 ? (
               <div className="rounded-[24px] border border-[#e5e7eb] bg-white p-12 text-center text-xs text-[#9ca3af]">
-                No daily updates logged yet. Update a task to record your daily submission to the CEO.
+                No daily work updates recorded yet.
               </div>
             ) : (
-              updates.map((upd) => (
-                <div
-                  key={upd.id}
-                  className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm"
-                >
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between border-b border-[#f1f5f9] pb-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="rounded-full bg-[#e0e7ff] px-2.5 py-0.5 text-[11px] font-extrabold text-[#4338ca]">
-                          {upd.department}
+              updates.map((upd, idx) => (
+                <div key={upd.id || `${upd.date}-${idx}`} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#f1f5f9] pb-3">
+                    <div className="flex items-center gap-2">
+                      <span className="font-black text-sm text-[#111827]">{upd.date}</span>
+                      {upd.late && (
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
+                          LATE
                         </span>
-                        <StatusBadge status={upd.status} />
-                        <span className="text-xs font-bold text-[#6b7280]">
-                          {upd.progress}% Completed
-                        </span>
-                      </div>
-                      <h3 className="mt-1.5 text-base font-black text-[#111827]">
-                        {upd.taskName}
-                      </h3>
+                      )}
                     </div>
-
-                    <div className="text-right">
-                      <span className="text-xs font-bold text-[#9ca3af]">
-                        Reported {formatUpdateDate(upd.submittedAt)}
-                      </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAmendMode(true)
+                        setUpdateForm((prev) => ({
+                          ...prev,
+                          date: upd.date || companyDate,
+                          today_summary: upd.today_summary || '',
+                          tomorrow_plan: upd.tomorrow_plan || '',
+                        }))
+                        setIsUpdateModalOpen(true)
+                      }}
+                      className="text-xs font-bold text-blue-600 hover:underline"
+                    >
+                      Amend
+                    </button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                    <div className="rounded-xl bg-[#f8fafc] p-3 border border-[#f1f5f9]">
+                      <p className="font-bold text-[#111827]">Today&apos;s Summary</p>
+                      <p className="mt-1 text-slate-600">{upd.today_summary || '—'}</p>
+                    </div>
+                    <div className="rounded-xl bg-[#f8fafc] p-3 border border-[#f1f5f9]">
+                      <p className="font-bold text-[#111827]">Tomorrow&apos;s Plan</p>
+                      <p className="mt-1 text-slate-600">{upd.tomorrow_plan || '—'}</p>
                     </div>
                   </div>
-
-                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                    <div className="rounded-2xl bg-[#f8fafc] p-4 border border-[#f1f5f9]">
-                      <p className="text-xs font-black text-[#111827]">Today's Work Summary</p>
-                      <p className="mt-1 text-xs text-[#4b5563]">
-                        {upd.todayWork || upd.todayContribution || 'No summary entered.'}
-                      </p>
-                    </div>
-
-                    <div className="rounded-2xl bg-[#f8fafc] p-4 border border-[#f1f5f9]">
-                      <p className="text-xs font-black text-[#111827]">Tomorrow's Plan</p>
-                      <p className="mt-1 text-xs text-[#4b5563]">
-                        {upd.tomorrowPlan || 'No plan entered.'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {upd.blockers && (
-                    <div className="mt-3 rounded-2xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 font-medium">
-                      <span className="font-black">⚠️ Blocker Flagged to CEO:</span>{' '}
-                      {upd.blockers}
-                    </div>
-                  )}
                 </div>
               ))
             )}
           </div>
         )}
 
-        {/* Modal: Update Task */}
-        {selectedTask && (
+        {/* Modal: Submit / Amend Daily Update */}
+        {isUpdateModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="max-w-[980px] w-full rounded-[30px] bg-white p-8 shadow-2xl">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-[#f1f5f9] pb-4">
-                <div>
-                  <h3 className="text-[24px] font-black text-[#111827]">Submit Work Update</h3>
-                  <p className="text-[14px] text-[#6b7280] mt-1">
-                    Your daily progress, accomplishments, and blockers are sent directly to CEO Gaurav Pandey.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  className="rounded-full border border-[#e5e7eb] px-4 py-2 text-[14px] font-semibold text-[#111827] hover:bg-[#f8fafc]"
-                >
-                  Close
-                </button>
-              </div>
-
-              <div className="mt-6 grid gap-6 lg:grid-cols-2">
-                <div className="space-y-6 rounded-[24px] bg-[#f8fafc] p-6">
-                  <div>
-                    <p className="text-[14px] font-semibold text-[#111827]">Task / Initiative Name:</p>
-                    <p className="mt-2 text-[16px] font-bold text-[#1e293b]">{selectedTask.name}</p>
-                  </div>
-                  <div>
-                    <p className="text-[14px] font-semibold text-[#111827]">Department / Domain:</p>
-                    <p className="mt-2 text-[16px] text-[#374151]">{selectedTask.department || 'HR Operations'}</p>
-                  </div>
-                  <div>
-                    <p className="text-[14px] font-semibold text-[#111827]">Assigned By:</p>
-                    <p className="mt-2 text-[16px] text-[#374151]">{selectedTask.assignedBy || 'CEO Gaurav Pandey'}</p>
-                  </div>
-                  <div>
-                    <p className="text-[14px] font-semibold text-[#111827]">Previous Progress:</p>
-                    <p className="mt-2 text-[16px] text-[#374151]">{selectedTask.progress}%</p>
-                  </div>
-                </div>
-
-                <div className="space-y-6 rounded-[24px] bg-[#f8fafc] p-6">
-                  <div>
-                    <label className="text-[14px] font-semibold text-[#111827] block">
-                      Today's Contribution (Progress %)
-                    </label>
-                    <input
-                      type="text"
-                      value={formState.todayContribution}
-                      onChange={(event) => handleFieldChange('todayContribution', event.target.value)}
-                      placeholder="e.g. 85%"
-                      className="mt-2 h-12 w-full rounded-[18px] border border-[#d1d5db] bg-white px-4 text-[14px] text-[#111827] outline-none focus:border-[#3b82f6] focus:ring-2 focus:ring-[#bfdbfe]/50"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[14px] font-semibold text-[#111827] block">
-                      Today's Work Summary
-                    </label>
-                    <textarea
-                      value={formState.todayWork}
-                      onChange={(event) => handleFieldChange('todayWork', event.target.value)}
-                      rows={3}
-                      placeholder="Detail the operational tasks completed today..."
-                      className="mt-2 w-full rounded-[18px] border border-[#d1d5db] bg-white px-4 py-3 text-[14px] text-[#111827] outline-none focus:border-[#3b82f6] focus:ring-2 focus:ring-[#bfdbfe]/50"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[14px] font-semibold text-[#111827] block">
-                      Attachments (Optional)
-                    </label>
-                    <input
-                      type="file"
-                      onChange={(event) => handleFieldChange('attachment', event.target.files?.[0] || null)}
-                      className="mt-2 w-full rounded-[18px] border border-[#d1d5db] bg-white px-4 py-2.5 text-[14px] text-[#111827] outline-none focus:border-[#3b82f6]"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-6 grid gap-6 lg:grid-cols-2">
-                <div className="space-y-6 rounded-[24px] bg-[#f8fafc] p-6">
-                  <div>
-                    <label className="text-[14px] font-semibold text-[#ef4444] block">
-                      Blockers / Issues (Flagged to CEO)
-                    </label>
-                    <input
-                      type="text"
-                      value={formState.blockers}
-                      onChange={(event) => handleFieldChange('blockers', event.target.value)}
-                      placeholder="Leave empty if none. Flagging an issue alerts CEO Gaurav Pandey."
-                      className="mt-2 h-12 w-full rounded-[18px] border border-[#d1d5db] bg-white px-4 text-[14px] text-[#111827] outline-none focus:border-[#ef4444] focus:ring-2 focus:ring-[#fecaca]/50"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[14px] font-semibold text-[#111827] block">Tomorrow Plan</label>
-                    <input
-                      type="text"
-                      value={formState.tomorrowPlan}
-                      onChange={(event) => handleFieldChange('tomorrowPlan', event.target.value)}
-                      placeholder="Key focus areas for tomorrow..."
-                      className="mt-2 h-12 w-full rounded-[18px] border border-[#d1d5db] bg-white px-4 text-[14px] text-[#111827] outline-none focus:border-[#3b82f6] focus:ring-2 focus:ring-[#bfdbfe]/50"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-6 rounded-[24px] bg-[#f8fafc] p-6">
-                  <div>
-                    <p className="text-[14px] font-semibold text-[#111827]">Current Status</p>
-                    <div className="mt-3 flex flex-wrap gap-3">
-                      {['In Progress', 'Completed', 'Blocked'].map((option) => (
-                        <label
-                          key={option}
-                          className={`inline-flex cursor-pointer items-center gap-2.5 rounded-full border px-4 py-2.5 text-[13px] font-bold transition ${
-                            formState.status === option
-                              ? 'border-[#3b82f6] bg-[#eff6ff] text-[#1d4ed8]'
-                              : 'border-[#d1d5db] bg-white text-[#374151]'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name="status"
-                            value={option}
-                            checked={formState.status === option}
-                            onChange={(event) => handleFieldChange('status', event.target.value)}
-                            className="h-4 w-4 accent-[#3b82f6]"
-                          />
-                          {option}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-6 flex flex-col gap-4 sm:flex-row sm:justify-end border-t border-[#f1f5f9] pt-4">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  className="rounded-full border border-[#fca5a5] bg-white px-8 py-3 text-[14px] font-bold text-[#ef4444] transition-all hover:bg-[#fef2f2]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveUpdate}
-                  className="rounded-full bg-[#10b981] px-8 py-3 text-[14px] font-bold text-white transition-all hover:bg-[#059669] shadow-sm"
-                >
-                  Submit Update to CEO
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Modal: Add HR Initiative */}
-        {isAddInitiativeModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-lg rounded-[28px] bg-white p-7 shadow-2xl">
-              <div className="flex items-center justify-between border-b border-[#f1f5f9] pb-3">
-                <div>
-                  <h3 className="text-lg font-black text-[#111827]">
-                    Log New HR Initiative / Task
-                  </h3>
-                  <p className="text-xs text-[#6b7280]">
-                    Add an internal HR operational item to your daily board
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsAddInitiativeModalOpen(false)}
-                  className="rounded-full p-2 text-[#9ca3af] hover:bg-[#f3f4f6]"
-                >
+            <div className="w-full max-w-2xl rounded-[28px] bg-white p-7 shadow-2xl max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-lg font-black text-[#111827]">
+                  {isAmendMode ? 'Amend Daily HR Work Update' : 'Submit Daily HR Work Update'}
+                </h3>
+                <button type="button" onClick={() => setIsUpdateModalOpen(false)} className="text-slate-400 hover:text-slate-700">
                   ✕
                 </button>
               </div>
-
-              <form onSubmit={handleAddInitiative} className="mt-5 space-y-4">
+              <form onSubmit={handleSubmitDailyUpdate} className="mt-4 space-y-4 text-xs">
                 <div>
-                  <label className="block text-xs font-bold text-[#111827]">
-                    Initiative Title <span className="text-red-500">*</span>
-                  </label>
+                  <label className="block font-bold text-slate-700 mb-1">Date *</label>
                   <input
-                    type="text"
+                    type="date"
                     required
-                    placeholder="e.g. Annual Benefits &amp; Insurance Review"
-                    value={newInitiativeForm.name}
-                    onChange={(e) =>
-                      setNewInitiativeForm((prev) => ({
-                        ...prev,
-                        name: e.target.value,
-                      }))
-                    }
-                    className="mt-1 w-full rounded-2xl border border-[#d1d5db] bg-white px-4 py-2.5 text-xs text-[#111827] outline-none focus:border-[#3b82f6]"
+                    value={updateForm.date}
+                    onChange={(e) => setUpdateForm((p) => ({ ...p, date: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2"
                   />
                 </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-[#111827]">
-                      Department / Domain
-                    </label>
-                    <select
-                      value={newInitiativeForm.department}
-                      onChange={(e) =>
-                        setNewInitiativeForm((prev) => ({
-                          ...prev,
-                          department: e.target.value,
-                        }))
-                      }
-                      className="mt-1 w-full rounded-2xl border border-[#d1d5db] bg-white px-3 py-2.5 text-xs text-[#111827] outline-none focus:border-[#3b82f6]"
-                    >
-                      <option value="HR Operations">HR Operations</option>
-                      <option value="Recruitment">Recruitment</option>
-                      <option value="HR Governance">HR Governance &amp; Policy</option>
-                      <option value="Employee Engagement">Employee Engagement</option>
-                      <option value="Payroll &amp; Compliance">Payroll &amp; Compliance</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-[#111827]">
-                      Priority
-                    </label>
-                    <select
-                      value={newInitiativeForm.priority}
-                      onChange={(e) =>
-                        setNewInitiativeForm((prev) => ({
-                          ...prev,
-                          priority: e.target.value,
-                        }))
-                      }
-                      className="mt-1 w-full rounded-2xl border border-[#d1d5db] bg-white px-3 py-2.5 text-xs text-[#111827] outline-none focus:border-[#3b82f6]"
-                    >
-                      <option value="High">High</option>
-                      <option value="Medium">Medium</option>
-                      <option value="Low">Low</option>
-                    </select>
-                  </div>
-                </div>
-
                 <div>
-                  <label className="block text-xs font-bold text-[#111827]">
-                    Details / Scope
-                  </label>
+                  <label className="block font-bold text-slate-700 mb-1">Today&apos;s Summary *</label>
                   <textarea
                     rows={3}
-                    placeholder="Enter scope and key deliverables..."
-                    value={newInitiativeForm.instructions}
-                    onChange={(e) =>
-                      setNewInitiativeForm((prev) => ({
-                        ...prev,
-                        instructions: e.target.value,
-                      }))
-                    }
-                    className="mt-1 w-full rounded-2xl border border-[#d1d5db] bg-white px-4 py-2.5 text-xs text-[#111827] outline-none focus:border-[#3b82f6]"
+                    required
+                    value={updateForm.today_summary}
+                    onChange={(e) => setUpdateForm((p) => ({ ...p, today_summary: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-300 p-2.5"
                   />
                 </div>
-
-                <div className="mt-6 flex justify-end gap-3 pt-2">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Tomorrow&apos;s Plan</label>
+                  <textarea
+                    rows={2}
+                    value={updateForm.tomorrow_plan}
+                    onChange={(e) => setUpdateForm((p) => ({ ...p, tomorrow_plan: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-300 p-2.5"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Directive Progress Entry (Optional)</label>
+                    <select
+                      value={updateForm.directive_id}
+                      onChange={(e) => setUpdateForm((p) => ({ ...p, directive_id: e.target.value }))}
+                      className="w-full rounded-lg border border-slate-300 bg-white p-2"
+                    >
+                      <option value="">None</option>
+                      {directives.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Percentage (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={updateForm.percentage}
+                      onChange={(e) => setUpdateForm((p) => ({ ...p, percentage: e.target.value }))}
+                      className="w-full rounded-lg border border-slate-300 bg-white p-2"
+                    />
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <label className="block font-bold text-slate-700">Work Item Entry (Optional)</label>
+                  <select
+                    value={updateForm.work_item_id}
+                    onChange={(e) => setUpdateForm((p) => ({ ...p, work_item_id: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 bg-white p-2"
+                  >
+                    <option value="">None</option>
+                    {workItems.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Flagged Blocker (Optional)</label>
+                  <input
+                    type="text"
+                    value={updateForm.blocker_summary}
+                    onChange={(e) => setUpdateForm((p) => ({ ...p, blocker_summary: e.target.value }))}
+                    placeholder="Describe any blocker requiring CEO attention..."
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                  />
+                </div>
+                <div className="flex justify-end gap-3 pt-2">
                   <button
                     type="button"
-                    onClick={() => setIsAddInitiativeModalOpen(false)}
-                    className="rounded-full border border-[#e5e7eb] px-5 py-2.5 text-xs font-bold text-[#4b5563] hover:bg-[#f9fafb]"
+                    onClick={() => setIsUpdateModalOpen(false)}
+                    className="rounded-full border border-slate-200 px-5 py-2 font-bold text-slate-600"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="rounded-full bg-[#111827] px-6 py-2.5 text-xs font-black text-white hover:bg-black"
+                    disabled={isSubmittingUpdate}
+                    className="rounded-full bg-[#2563eb] px-6 py-2 font-black text-white disabled:opacity-50"
                   >
-                    Add to Board
+                    {isSubmittingUpdate ? 'Submitting...' : isAmendMode ? 'Amend Update' : 'Submit Update'}
                   </button>
                 </div>
               </form>
+            </div>
+          </div>
+        )}
+
+        {/* Modal: Create / Edit Work Item */}
+        {isWorkItemModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-[28px] bg-white p-7 shadow-2xl">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-lg font-black text-[#111827]">
+                  {editingWorkItem ? 'Edit Work Item' : 'New HR Work Item'}
+                </h3>
+                <button type="button" onClick={() => setIsWorkItemModalOpen(false)} className="text-slate-400">
+                  ✕
+                </button>
+              </div>
+              <form onSubmit={handleSaveWorkItem} className="mt-4 space-y-4 text-xs">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Title *</label>
+                  <input
+                    type="text"
+                    required
+                    value={workItemForm.title}
+                    onChange={(e) => setWorkItemForm((p) => ({ ...p, title: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Description</label>
+                  <textarea
+                    rows={3}
+                    value={workItemForm.description}
+                    onChange={(e) => setWorkItemForm((p) => ({ ...p, description: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-300 p-2.5"
+                  />
+                </div>
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsWorkItemModalOpen(false)}
+                    className="rounded-full border border-slate-200 px-4 py-2 font-bold text-slate-600"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingWorkItem}
+                    className="rounded-full bg-[#111827] px-5 py-2 font-black text-white disabled:opacity-50"
+                  >
+                    {isSavingWorkItem ? 'Saving...' : 'Save Work Item'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Modal: Directive Action (clarify, cancel-request, completion-request) */}
+        {directiveModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-[28px] bg-white p-7 shadow-2xl">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-base font-black text-[#111827]">
+                  {directiveModal.action === 'clarify'
+                    ? 'Request Clarification'
+                    : directiveModal.action === 'cancel-request'
+                    ? 'Request Directive Cancellation'
+                    : 'Request Directive Completion'}
+                </h3>
+                <button type="button" onClick={() => setDirectiveModal(null)} className="text-slate-400">
+                  ✕
+                </button>
+              </div>
+              <form onSubmit={handleSubmitDirectiveAction} className="mt-4 space-y-4 text-xs">
+                <p className="font-semibold text-slate-700">{directiveModal.directive.title}</p>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    {directiveModal.action === 'completion-request' ? 'Completion Summary' : 'Reason / Note *'}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={directiveInputText}
+                    onChange={(e) => setDirectiveInputText(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 p-2.5"
+                  />
+                </div>
+                {directiveModal.action === 'completion-request' && (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Evidence Files (Optional)</label>
+                    <input
+                      type="file"
+                      multiple
+                      onChange={(e) => setCompletionFiles(Array.from(e.target.files || []))}
+                      className="w-full text-xs"
+                    />
+                  </div>
+                )}
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setDirectiveModal(null)}
+                    className="rounded-full border border-slate-200 px-4 py-2 font-bold text-slate-600"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isActingDirective}
+                    className="rounded-full bg-[#2563eb] px-5 py-2 font-black text-white disabled:opacity-50"
+                  >
+                    {isActingDirective ? 'Submitting...' : 'Confirm'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Modal: Completion Evidence */}
+        {evidenceState && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-[28px] bg-white p-6 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-base font-black text-[#111827]">
+                  Completion #{evidenceState.completionId} Evidence
+                </h3>
+                <button type="button" onClick={() => setEvidenceState(null)} className="text-slate-400">
+                  ✕
+                </button>
+              </div>
+              {evidenceState.loading ? (
+                <p className="text-xs text-slate-500">Loading evidence...</p>
+              ) : evidenceState.error ? (
+                <p className="text-xs text-red-600">{evidenceState.error}</p>
+              ) : evidenceState.items.length === 0 ? (
+                <p className="text-xs text-slate-400">No evidence files attached.</p>
+              ) : (
+                <div className="space-y-2">
+                  {evidenceState.items.map((ev) => (
+                    <div key={ev.id} className="flex items-center justify-between rounded-xl border border-slate-200 p-2.5 text-xs">
+                      <span className="truncate font-semibold text-slate-800">{ev.filename || ev.file_name || `File #${ev.id}`}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadEvidence(ev)}
+                        className="text-xs font-bold text-blue-600 hover:underline shrink-0 ml-2"
+                      >
+                        Download
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

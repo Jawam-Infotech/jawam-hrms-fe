@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserRouter } from 'react-router-dom'
 import TimeSheetCard from './TimeSheetCard.jsx'
@@ -66,5 +66,35 @@ describe('TimeSheetCard Component (Phase 4 Dashboard Widget)', () => {
     expect(timesheetApi.getEmployeeDashboard).not.toHaveBeenCalled()
     expect(screen.getByText('1 session today')).toBeDefined()
     expect(screen.getByText('5h 0m')).toBeDefined()
+  })
+
+  it('shows explicit error state with Retry button when API fails instead of misleading 0h 0m (M-01)', async () => {
+    timesheetApi.getEmployeeDashboard
+      .mockRejectedValueOnce({ response: { data: { detail: 'Service unavailable' } } })
+      .mockResolvedValueOnce({
+        date: '2026-11-26',
+        total_minutes: 240,
+        segment_count: 1,
+        week: { total_minutes: 240, target_minutes: 2400 },
+      })
+
+    render(
+      <BrowserRouter>
+        <TimeSheetCard />
+      </BrowserRouter>
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Service unavailable')).toBeDefined()
+      expect(screen.getByText('Unavailable')).toBeDefined()
+      expect(screen.queryByText('0h 0m')).toBeNull()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.getEmployeeDashboard).toHaveBeenCalledTimes(2)
+      expect(screen.getByText('1 session today')).toBeDefined()
+    })
   })
 })

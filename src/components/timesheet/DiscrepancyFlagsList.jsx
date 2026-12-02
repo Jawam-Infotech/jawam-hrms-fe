@@ -1,18 +1,26 @@
 import { useCallback, useEffect, useState } from 'react'
-import { CheckCircle, Send } from 'lucide-react'
+import { Calendar, CheckCircle, Send } from 'lucide-react'
 import { timesheetApi } from '../../services/api/index.js'
-import { mapTimesheetApiError } from '../../utils/timesheetUtils.js'
+import { formatInstantTime, getTimesheetErrorMessage, mapTimesheetApiError } from '../../utils/timesheetUtils.js'
 
 /**
  * DiscrepancyFlagsList (Screen S7, TS-D-92, P5-A5, Contract §8.5 & §8.6)
  * - Read-only discrepancy flags list.
+ * - Independent local_date filter (with option to view all dates).
  * - Honest empty state when no flags exist.
  * - NO manual close button (flags close only by approved matching corrections).
- * - Option A Reconciliation request modal/action.
+ * - Option A Reconciliation request modal/action (owner-only, hidden when pending).
  */
-export default function DiscrepancyFlagsList({ date = null }) {
+export default function DiscrepancyFlagsList({ date = null, currentUser = null }) {
+  const [prevPropDate, setPrevPropDate] = useState(date)
+  const [filterDate, setFilterDate] = useState(date || '')
+  if (date !== prevPropDate) {
+    setPrevPropDate(date)
+    setFilterDate(date || '')
+  }
   const [flags, setFlags] = useState([])
-  const [isLoading, setIsLoading] = useState(false)
+  const [reconciliationsByFlag, setReconciliationsByFlag] = useState({})
+  const [isLoading, setIsLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState(null)
 
   // Reconciliation modal state
@@ -21,26 +29,60 @@ export default function DiscrepancyFlagsList({ date = null }) {
   const [isSubmittingReconciliation, setIsSubmittingReconciliation] = useState(false)
   const [reconciliationFeedback, setReconciliationFeedback] = useState(null)
 
-  const loadFlags = useCallback(async () => {
+  const [reloadTick, setReloadTick] = useState(0)
+
+  const loadFlags = useCallback(() => {
     setIsLoading(true)
-    setErrorMsg(null)
-    try {
-      const params = date ? { local_date: date } : {}
-      const res = await timesheetApi.getDiscrepancies(params)
-      setFlags(Array.isArray(res) ? res : (res?.results || []))
-    } catch (err) {
-      const mapped = mapTimesheetApiError(err, 'Failed to load discrepancy flags')
-      setErrorMsg(mapped.message)
-      setFlags([])
-    } finally {
-      setIsLoading(false)
-    }
-  }, [date])
+    setReloadTick((t) => t + 1)
+  }, [])
+
+  const handleFilterDateChange = (nextDate) => {
+    setIsLoading(true)
+    setFilterDate(nextDate)
+  }
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadFlags()
-  }, [loadFlags])
+    let isMounted = true
+    const params = filterDate ? { local_date: filterDate } : {}
+    Promise.all([
+      timesheetApi.getDiscrepancies(params),
+      typeof timesheetApi.getReconciliations === 'function'
+        ? timesheetApi.getReconciliations(params).catch(() => [])
+        : Promise.resolve([]),
+    ])
+      .then(([res, recRes]) => {
+        if (!isMounted) return
+        setErrorMsg(null)
+        setFlags(Array.isArray(res) ? res : (res?.results || []))
+        const recList = Array.isArray(recRes) ? recRes : (recRes?.results || [])
+        const byFlag = {}
+        recList.forEach((rec) => {
+          const fId = rec.discrepancy_flag_id ?? rec.flag_id
+          if (fId == null) return
+          const existing = byFlag[fId]
+          if (!existing || (rec.status === 'PENDING' && existing.status !== 'PENDING') || (rec.id || 0) > (existing.id || 0)) {
+            byFlag[fId] = rec
+          }
+        })
+        setReconciliationsByFlag(byFlag)
+      })
+      .catch((err) => {
+        if (isMounted) {
+          setErrorMsg(getTimesheetErrorMessage(err, 'Failed to load discrepancy flags'))
+          setFlags([])
+          setReconciliationsByFlag({})
+        }
+      })
+      .finally(() => {
+        if (isMounted) {
+          setIsLoading(false)
+        }
+      })
+
+    return () => {
+      isMounted = false
+    }
+  }, [filterDate, reloadTick])
 
   const handleOpenReconcile = (flag) => {
     setReconcilingFlag(flag)
@@ -68,44 +110,68 @@ export default function DiscrepancyFlagsList({ date = null }) {
       })
       setTimeout(() => {
         setReconcilingFlag(null)
-        loadFlags()
+        void loadFlags()
       }, 1200)
     } catch (err) {
       const mapped = mapTimesheetApiError(err, 'Failed to submit reconciliation request')
-      setReconciliationFeedback({ type: 'error', message: mapped.message })
+      if (mapped.code === 'pending_exists') {
+        setReconciliationFeedback({
+          type: 'error',
+          message: 'A reconciliation request is already pending for this discrepancy flag.',
+        })
+        void loadFlags()
+      } else {
+        setReconciliationFeedback({
+          type: 'error',
+          message: getTimesheetErrorMessage(err, 'Failed to submit reconciliation request'),
+        })
+      }
     } finally {
       setIsSubmittingReconciliation(false)
     }
   }
 
-  const formatInstant = (isoStr) => {
-    if (!isoStr) return '—'
-    try {
-      const d = new Date(isoStr)
-      if (isNaN(d.getTime())) return isoStr
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true })
-    } catch {
-      return isoStr
-    }
-  }
+  const curRole = String(currentUser?.role || '').trim().toUpperCase()
+  const isPrivilegedViewer = curRole === 'CEO' || curRole === 'HR'
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h3 className="text-base font-bold text-slate-900">Attendance Discrepancy Flags</h3>
           <p className="text-xs text-slate-500 mt-0.5">
             Auto-detected when attendance corrections are applied after timesheet approval (TS-D-92).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadFlags}
-          disabled={isLoading}
-          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
-        >
-          {isLoading ? 'Refreshing...' : 'Refresh'}
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1">
+            <Calendar className="h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="date"
+              aria-label="Discrepancy filter date"
+              value={filterDate}
+              onChange={(e) => handleFilterDateChange(e.target.value)}
+              className="text-xs font-semibold text-slate-700 focus:outline-none"
+            />
+          </div>
+          {filterDate && (
+            <button
+              type="button"
+              onClick={() => handleFilterDateChange('')}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition"
+            >
+              All Dates
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={loadFlags}
+            disabled={isLoading}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+          >
+            {isLoading ? 'Refreshing...' : 'Refresh'}
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -131,6 +197,20 @@ export default function DiscrepancyFlagsList({ date = null }) {
       <div className="space-y-3">
         {flags.map((flag) => {
           const isResolved = Boolean(flag.resolved_at)
+          const linkedRec = reconciliationsByFlag[flag.id] || null
+          const recStatus = String(
+            linkedRec?.status || flag.reconciliation_status || flag.latest_reconciliation_status || ''
+          ).toUpperCase()
+          const isOwner =
+            flag.employee_id != null && currentUser?.id != null
+              ? String(flag.employee_id) === String(currentUser.id)
+              : !isPrivilegedViewer
+          const hasPendingReconciliation = Boolean(
+            flag.has_pending_reconciliation ||
+              flag.pending_reconciliation ||
+              recStatus === 'PENDING' ||
+              flag.open_reconciliation
+          )
 
           return (
             <div
@@ -156,9 +236,25 @@ export default function DiscrepancyFlagsList({ date = null }) {
                   >
                     {isResolved ? 'RESOLVED' : 'UNRESOLVED'}
                   </span>
+                  {hasPendingReconciliation && !isResolved && (
+                    <span className="rounded-full bg-purple-100 border border-purple-200 px-2.5 py-0.5 text-[10px] font-bold text-purple-800">
+                      RECONCILIATION PENDING
+                    </span>
+                  )}
+                  {!hasPendingReconciliation && (recStatus === 'APPROVED' || recStatus === 'REJECTED') && (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                        recStatus === 'APPROVED'
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-red-100 text-red-800 border border-red-200'
+                      }`}
+                    >
+                      RECONCILIATION {recStatus}
+                    </span>
+                  )}
                 </div>
 
-                {!isResolved && (
+                {!isResolved && isOwner && !hasPendingReconciliation && (
                   <button
                     type="button"
                     onClick={() => handleOpenReconcile(flag)}
@@ -176,21 +272,50 @@ export default function DiscrepancyFlagsList({ date = null }) {
                 </div>
                 <div>
                   <span className="block text-[10px] uppercase font-bold text-slate-400">Original Time</span>
-                  <span className="font-mono text-slate-700">{formatInstant(flag.original_instant)}</span>
+                  <span className="font-mono text-slate-700">{formatInstantTime(flag.original_instant) || '—'}</span>
                 </div>
                 <div>
                   <span className="block text-[10px] uppercase font-bold text-slate-400">Corrected Time</span>
-                  <span className="font-mono font-bold text-slate-900">{formatInstant(flag.corrected_instant)}</span>
+                  <span className="font-mono font-bold text-slate-900">{formatInstantTime(flag.corrected_instant) || '—'}</span>
                 </div>
                 <div>
                   <span className="block text-[10px] uppercase font-bold text-slate-400">Source Side</span>
-                  <span className="font-semibold text-slate-700">{flag.side || 'CORRECTED'}</span>
+                  <span className="font-semibold text-slate-700">{flag.side || '—'}</span>
                 </div>
               </div>
 
               <p className="text-slate-600 font-normal">
                 {flag.description || 'Attendance log correction detected after timesheet approval.'}
               </p>
+
+              {linkedRec && (
+                <div className="mt-2 rounded-xl border border-slate-200 bg-white/80 p-2.5 text-[11px] text-slate-700 space-y-0.5">
+                  <p>
+                    <span className="font-bold">Reconciliation #{linkedRec.id} ({recStatus}):</span>{' '}
+                    {linkedRec.reason}
+                  </p>
+                  {(linkedRec.requested_at || linkedRec.decided_at) && (
+                    <p className="text-[10px] text-slate-500">
+                      {linkedRec.requested_at && (
+                        <span>
+                          Requested: {String(linkedRec.requested_at).slice(0, 10)} {formatInstantTime(linkedRec.requested_at)}
+                        </span>
+                      )}
+                      {linkedRec.requested_at && linkedRec.decided_at && <span> • </span>}
+                      {linkedRec.decided_at && (
+                        <span>
+                          Decided: {String(linkedRec.decided_at).slice(0, 10)} {formatInstantTime(linkedRec.decided_at)}
+                        </span>
+                      )}
+                    </p>
+                  )}
+                  {linkedRec.decision_reason && (
+                    <p className="text-slate-600">
+                      <span className="font-semibold">Reviewer Note:</span> {linkedRec.decision_reason}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )
         })}

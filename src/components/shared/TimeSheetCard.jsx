@@ -7,20 +7,25 @@ export default function TimeSheetCard({ initialData = null }) {
   const navigate = useNavigate()
   const [data, setData] = useState(null)
   const [isLoading, setIsLoading] = useState(!initialData)
+  const [error, setError] = useState(null)
+  const [reloadTick, setReloadTick] = useState(0)
 
   useEffect(() => {
     if (initialData) return
-
     let isMounted = true
     timesheetApi
       .getEmployeeDashboard()
       .then((res) => {
-        if (isMounted && res) {
-          setData(res)
+        if (isMounted) {
+          setData(res || null)
+          setError(null)
         }
       })
       .catch((err) => {
         console.warn('Could not load employee timesheet dashboard data:', err)
+        if (isMounted) {
+          setError(err?.response?.data?.detail || 'Unable to load timesheet summary.')
+        }
       })
       .finally(() => {
         if (isMounted) {
@@ -31,10 +36,18 @@ export default function TimeSheetCard({ initialData = null }) {
     return () => {
       isMounted = false
     }
-  }, [initialData])
+  }, [initialData, reloadTick])
+
+  const handleRetry = (e) => {
+    e.stopPropagation()
+    setIsLoading(true)
+    setError(null)
+    setReloadTick((t) => t + 1)
+  }
 
   const effectiveData = initialData || data
   const effectiveLoading = !initialData && isLoading
+  const effectiveError = !initialData && !effectiveData ? error : null
 
   const todayLogged = effectiveData ? formatMinutes(effectiveData.total_minutes || 0) : '0h 0m'
   const weekLogged = effectiveData?.week ? formatMinutes(effectiveData.week.total_minutes || 0) : '0h 0m'
@@ -59,25 +72,42 @@ export default function TimeSheetCard({ initialData = null }) {
           <div>
             <h3 className="text-[16px] font-extrabold text-[#111827]">Timesheet</h3>
             <p className="mt-1 text-[13px] font-semibold text-slate-500">
-              {effectiveLoading ? 'Loading...' : `${segmentCount} session${segmentCount === 1 ? '' : 's'} today`}
+              {effectiveLoading
+                ? 'Loading...'
+                : effectiveError
+                ? 'Unavailable'
+                : `${segmentCount} session${segmentCount === 1 ? '' : 's'} today`}
             </p>
           </div>
         </div>
         <span className="text-xs font-bold text-blue-600 group-hover:underline">View →</span>
       </div>
 
-      <div className="grid grid-cols-2 gap-4 pt-1 border-t border-slate-100">
-        <div>
-          <p className="mb-1 text-[12px] font-medium text-[#6b7280]">Today Logged</p>
-          <p className="text-[15px] font-extrabold text-[#111827]">{todayLogged}</p>
+      {effectiveError ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">
+          <span className="font-medium">{effectiveError}</span>
+          <button
+            type="button"
+            onClick={handleRetry}
+            className="shrink-0 rounded-lg border border-red-300 bg-white px-2.5 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100 transition"
+          >
+            Retry
+          </button>
         </div>
-        <div>
-          <p className="mb-1 text-[12px] font-medium text-[#6b7280]">Weekly Progress</p>
-          <p className="text-[14px] font-extrabold text-[#111827]">
-            {weekLogged} <span className="text-xs font-normal text-slate-400">/ {weekTarget}</span>
-          </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-4 pt-1 border-t border-slate-100">
+          <div>
+            <p className="mb-1 text-[12px] font-medium text-[#6b7280]">Today Logged</p>
+            <p className="text-[15px] font-extrabold text-[#111827]">{todayLogged}</p>
+          </div>
+          <div>
+            <p className="mb-1 text-[12px] font-medium text-[#6b7280]">Weekly Progress</p>
+            <p className="text-[14px] font-extrabold text-[#111827]">
+              {weekLogged} <span className="text-xs font-normal text-slate-400">/ {weekTarget}</span>
+            </p>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

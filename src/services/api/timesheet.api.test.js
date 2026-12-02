@@ -17,11 +17,66 @@ describe('timesheetApi service', () => {
     vi.clearAllMocks()
   })
 
-  it('getCurrentDate calls company-timezone endpoint', async () => {
-    api.get.mockResolvedValue({ data: { date: '2026-11-26', timezone: 'Asia/Kolkata' } })
-    const result = await timesheetApi.getCurrentDate()
-    expect(api.get).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.currentDate)
+  it('getEmployeeDashboard returns company date and timesheet summary (M-04)', async () => {
+    api.get.mockResolvedValue({ data: { date: '2026-11-26', total_minutes: 120 } })
+    const result = await timesheetApi.getEmployeeDashboard()
+    expect(api.get).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.employeeDashboard)
     expect(result.date).toBe('2026-11-26')
+  })
+
+  it('reconciliations list & decision use exact verified contract (H-05)', async () => {
+    api.get.mockResolvedValue({ data: [{ id: 4, status: 'PENDING' }] })
+    const list = await timesheetApi.getReconciliations({ local_date: '2026-11-10' })
+    expect(api.get).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.reconciliations, {
+      params: { local_date: '2026-11-10' },
+    })
+    expect(list.length).toBe(1)
+
+    api.post.mockResolvedValue({ data: { id: 4, status: 'REJECTED' } })
+    await timesheetApi.decideReconciliation(4, { action: 'REJECT', reason: 'Mismatch' })
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.reconciliationDecision(4), {
+      action: 'REJECT',
+      reason: 'Mismatch',
+    })
+  })
+
+  it('designations & missing manager flags use exact verified routes & payloads (H-07)', async () => {
+    api.get.mockResolvedValue({
+      data: [
+        {
+          id: 3,
+          subject_employee_id: 21,
+          designee_id: 25,
+          status: 'PROPOSED',
+          created_at: '2026-12-01T15:30:45.123456+05:30',
+          confirmed_at: null,
+        },
+      ],
+    })
+    const designationsList = await timesheetApi.getDesignations()
+    expect(api.get).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.designations)
+    expect(designationsList.length).toBe(1)
+
+    api.post.mockResolvedValue({ data: { id: 3, status: 'PROPOSED' } })
+    await timesheetApi.proposeDesignation({ subject_employee_id: 21, designee_id: 25 })
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.designations, {
+      subject_employee_id: 21,
+      designee_id: 25,
+    })
+
+    api.post.mockResolvedValue({ data: { id: 3, status: 'CONFIRMED' } })
+    await timesheetApi.confirmDesignation(3)
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.designationConfirm(3))
+
+    api.post.mockResolvedValue({ data: { id: 3, resolved_at: '2026-11-10T10:00:00Z' } })
+    await timesheetApi.resolveMissingManagerFlag(3, {
+      new_reporting_manager_id: 25,
+      note: 'Assigning a new reporting manager',
+    })
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.missingManagerResolve(3), {
+      new_reporting_manager_id: 25,
+      note: 'Assigning a new reporting manager',
+    })
   })
 
   it('getSessions fetches list of caller sessions', async () => {
@@ -131,6 +186,13 @@ describe('timesheetApi service', () => {
       decision: 'REJECT',
       reason: 'Entries overlap with attendance',
     })
+  })
+
+  it('withdrawCorrection posts to withdraw endpoint (H-04)', async () => {
+    api.post.mockResolvedValue({ data: { id: 14, status: 'WITHDRAWN' } })
+    const result = await timesheetApi.withdrawCorrection(14)
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.correctionWithdraw(14))
+    expect(result.status).toBe('WITHDRAWN')
   })
 
   it('getDiscrepancies queries discrepancy-flags endpoint', async () => {

@@ -1,6 +1,7 @@
-import { useContext, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { UserContext } from '../../context/UserContext.jsx'
+import { timesheetApi } from '../../services/api/index.js'
 import DashboardLayout from '../../layouts/DashboardLayout'
 import StatCard from '../../components/ui/StatCard'
 import useAttendance from '../../hooks/useAttendance.js'
@@ -24,6 +25,34 @@ function CEODashboard() {
   const navigate = useNavigate()
   const [showCheckoutModal, setShowCheckoutModal] = useState(false)
   const [actionError, setActionError] = useState(null)
+  const [ceoMetrics, setCeoMetrics] = useState(null)
+  const [ceoMetricsError, setCeoMetricsError] = useState(null)
+  const [ceoReloadTick, setCeoReloadTick] = useState(0)
+
+  const refreshCEODashboard = useCallback(() => {
+    setCeoMetricsError(null)
+    setCeoReloadTick((t) => t + 1)
+  }, [])
+
+  useEffect(() => {
+    if (typeof timesheetApi?.getCEODashboard !== 'function') return
+    let isMounted = true
+    timesheetApi
+      .getCEODashboard()
+      .then((res) => {
+        if (!isMounted) return
+        setCeoMetrics(res || null)
+        setCeoMetricsError(null)
+      })
+      .catch((err) => {
+        if (!isMounted) return
+        console.warn('Could not load CEO timesheet dashboard metrics:', err)
+        setCeoMetricsError(err?.response?.data?.detail || 'Unable to load CEO oversight metrics.')
+      })
+    return () => {
+      isMounted = false
+    }
+  }, [ceoReloadTick])
 
   const {
     summary: companyAttendanceSummary,
@@ -271,8 +300,104 @@ function CEODashboard() {
           />
         </div>
 
+        {/* CEO Timesheet & Governance Oversight (H-06) */}
+        <div className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <div>
+              <h2 className="text-[18px] font-black text-[#111827]">
+                Executive Oversight &amp; Escalations
+              </h2>
+              <p className="text-xs text-[#6b7280] mt-0.5">
+                Live SLA &amp; compliance metrics{ceoMetrics?.date ? ` (${ceoMetrics.date})` : ''}
+              </p>
+            </div>
+            {ceoMetricsError && (
+              <button
+                type="button"
+                onClick={refreshCEODashboard}
+                className="rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 transition"
+              >
+                Retry Oversight Metrics
+              </button>
+            )}
+          </div>
+
+          {ceoMetricsError && (
+            <p className="text-xs font-semibold text-red-600">{ceoMetricsError}</p>
+          )}
+
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <button
+              type="button"
+              onClick={() => navigate('/timesheet')}
+              className="text-left rounded-2xl border border-amber-200 bg-amber-50/50 p-4 hover:border-amber-400 transition"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">Overdue Corrections</p>
+              <p className="mt-1 text-2xl font-black text-[#111827]">{ceoMetrics?.corrections_overdue ?? 0}</p>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/timesheet')}
+              className="text-left rounded-2xl border border-rose-200 bg-rose-50/50 p-4 hover:border-rose-400 transition"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-800">Open Discrepancies</p>
+              <p className="mt-1 text-2xl font-black text-[#111827]">{ceoMetrics?.discrepancy_flags_open ?? 0}</p>
+            </button>
+            <div className="rounded-2xl border border-purple-200 bg-purple-50/50 p-4">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-purple-800">Overdue Directives</p>
+              <p className="mt-1 text-2xl font-black text-[#111827]">{ceoMetrics?.overdue_directives ?? 0}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/projects')}
+              className="text-left rounded-2xl border border-blue-200 bg-blue-50/50 p-4 hover:border-blue-400 transition"
+            >
+              <p className="text-[11px] font-bold uppercase tracking-wider text-blue-800">Project Requests</p>
+              <p className="mt-1 text-2xl font-black text-[#111827]">{ceoMetrics?.project_requests_pending ?? 0}</p>
+              {(ceoMetrics?.project_requests_overdue ?? 0) > 0 && (
+                <p className="mt-0.5 text-[11px] font-bold text-red-600">
+                  {ceoMetrics.project_requests_overdue} overdue
+                </p>
+              )}
+            </button>
+          </div>
+
+          {((ceoMetrics?.pending_project_requests?.length || 0) > 0 ||
+            (ceoMetrics?.clarification_project_requests?.length || 0) > 0) && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
+              {(ceoMetrics?.pending_project_requests || []).map((req) => (
+                <div
+                  key={`pending-proj-req-${req.id}`}
+                  onClick={() => navigate('/projects')}
+                  className="cursor-pointer rounded-xl border border-blue-200 bg-blue-50/30 px-4 py-2.5 text-xs flex items-center justify-between hover:border-blue-400 transition"
+                >
+                  <span className="font-bold text-slate-900">{req.name || `Project Request #${req.id}`}</span>
+                  <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-800">
+                    {req.status || 'PENDING'}
+                  </span>
+                </div>
+              ))}
+              {(ceoMetrics?.clarification_project_requests || []).map((req) => (
+                <div
+                  key={`clarify-proj-req-${req.id}`}
+                  onClick={() => navigate('/projects')}
+                  className="cursor-pointer rounded-xl border border-amber-200 bg-amber-50/30 px-4 py-2.5 text-xs flex items-center justify-between hover:border-amber-400 transition"
+                >
+                  <span className="font-bold text-slate-900">{req.name || `Project Request #${req.id}`}</span>
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                    CLARIFICATION
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* HR Operations & Work Updates */}
-        <CEOHRWorkUpdatesCard />
+        <CEOHRWorkUpdatesCard
+          hrWorkload={ceoMetrics?.hr_workload || null}
+          overdueDirectiveIds={ceoMetrics?.overdue_directive_ids || []}
+        />
 
         <div className="grid grid-cols-2 gap-6 max-[1220px]:grid-cols-1">
           <DashboardAnnouncements />

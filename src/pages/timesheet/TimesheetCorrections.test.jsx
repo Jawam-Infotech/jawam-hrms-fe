@@ -16,17 +16,21 @@ vi.mock('../../services/api/index.js', () => ({
     getTasks: vi.fn(),
   },
   timesheetApi: {
-    getCurrentDate: vi.fn(),
+    getEmployeeDashboard: vi.fn(),
     getDayView: vi.fn(),
     getWeeklySummary: vi.fn(),
     createSession: vi.fn(),
     deleteSession: vi.fn(),
     submitDay: vi.fn(),
     getOwnSubmissions: vi.fn(),
+    getApprovalQueue: vi.fn().mockResolvedValue([]),
     createCorrection: vi.fn(),
     getCorrections: vi.fn(),
+    withdrawCorrection: vi.fn(),
     getDiscrepancies: vi.fn(),
+    getReconciliations: vi.fn(),
     createReconciliation: vi.fn(),
+    getMissingManagerFlags: vi.fn().mockResolvedValue([]),
   },
 }))
 
@@ -81,7 +85,7 @@ describe('Timesheet Phase 5: Post-Approval Corrections & Discrepancy Flags', () 
 
   beforeEach(() => {
     vi.clearAllMocks()
-    timesheetApi.getCurrentDate.mockResolvedValue({ date: '2026-11-26' })
+    timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-26' })
     projectsApi.getProjects.mockResolvedValue({
       results: [{ id: 1, name: 'Alpha Project', status: 'ACTIVE', members: [{ id: 101 }] }],
     })
@@ -91,6 +95,7 @@ describe('Timesheet Phase 5: Post-Approval Corrections & Discrepancy Flags', () 
     timesheetApi.getOwnSubmissions.mockResolvedValue(sampleApprovedSubmission)
     timesheetApi.getCorrections.mockResolvedValue([])
     timesheetApi.getDiscrepancies.mockResolvedValue([])
+    timesheetApi.getReconciliations.mockResolvedValue([])
   })
 
   function renderTimesheet(user = mockEmployee) {
@@ -249,5 +254,152 @@ describe('Timesheet Phase 5: Post-Approval Corrections & Discrepancy Flags', () 
       expect(screen.getByText(/Task description does not align with JIRA ticket/i)).toBeDefined()
       expect(screen.getByRole('button', { name: /Re-request Correction/i })).toBeDefined()
     })
+  })
+
+  it('allows employee to withdraw a pending correction and displays correction history with local_date (H-04, M-05)', async () => {
+    timesheetApi.getCorrections.mockResolvedValue([
+      {
+        id: 14,
+        local_date: '2026-11-26',
+        status: 'WITHDRAWN',
+        reason: 'Earlier typo request',
+      },
+      {
+        id: 15,
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        reason: 'Client requested hour readjustment',
+      },
+    ])
+    timesheetApi.withdrawCorrection.mockResolvedValue({ id: 15, status: 'WITHDRAWN' })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    renderTimesheet(mockEmployee)
+
+    await waitFor(() => {
+      expect(timesheetApi.getCorrections).toHaveBeenCalledWith({ local_date: '2026-11-26' })
+      expect(screen.getByText(/Correction History for 2026-11-26 \(2\)/i)).toBeDefined()
+      expect(screen.getByRole('button', { name: /Withdraw Correction/i })).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Withdraw Correction/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.withdrawCorrection).toHaveBeenCalledWith(15)
+    })
+
+    confirmSpy.mockRestore()
+  })
+
+  it('never defaults missing session project to projects[0] in correction modal (H-02)', async () => {
+    timesheetApi.getDayView.mockResolvedValue({
+      date: '2026-11-26',
+      total_minutes: 120,
+      segments: [
+        {
+          session_id: 200,
+          category: 'PROJECT',
+          start_at: '2026-11-26T09:30:00+05:30',
+          end_at: '2026-11-26T11:30:00+05:30',
+        },
+      ],
+      budget: null,
+    })
+
+    renderTimesheet(mockEmployee)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Request Correction/i })).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Request Correction/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/Original project unavailable — please select explicitly/i)).toBeDefined()
+    })
+  })
+
+  it('hides Request Reconciliation for non-owners/HR and supports Discrepancies date filtering without defaulting side (M-02, M-03, L-08)', async () => {
+    timesheetApi.getDiscrepancies.mockResolvedValue([
+      {
+        id: 60,
+        employee_id: 999, // Someone else's flag
+        local_date: '2026-11-26',
+        affected_field: 'check_in',
+        side: null,
+        original_instant: '2026-11-26T09:00:00+05:30',
+        corrected_instant: '2026-11-26T09:15:00+05:30',
+        resolved_at: null,
+      },
+    ])
+
+    renderTimesheet(mockEmployee)
+
+    fireEvent.click(screen.getByRole('button', { name: /Discrepancies/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Flag #60')).toBeDefined()
+      expect(screen.queryByRole('button', { name: /Request Reconciliation/i })).toBeNull()
+      expect(screen.queryByText('CORRECTED')).toBeNull()
+    })
+
+    // Standalone Discrepancies date selector -> All Dates
+    fireEvent.click(screen.getByRole('button', { name: /All Dates/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.getDiscrepancies).toHaveBeenCalledWith({})
+    })
+  })
+
+  it('scopes Day View Correction History strictly to own corrections for TL and hides it for HR/CEO', async () => {
+    timesheetApi.getCorrections.mockResolvedValue([
+      {
+        id: 7,
+        employee_id: 101,
+        local_date: '2026-11-26',
+        status: 'WITHDRAWN',
+        reason: 'Rohan correction 7',
+      },
+      {
+        id: 8,
+        employee_id: 101,
+        local_date: '2026-11-26',
+        status: 'APPROVED',
+        reason: 'Rohan correction 8',
+      },
+      {
+        id: 21,
+        employee_id: 201,
+        local_date: '2026-11-26',
+        status: 'APPROVED',
+        reason: 'TL own correction 21',
+      },
+      {
+        id: 22,
+        employee_id: 201,
+        local_date: '2026-11-26',
+        status: 'WITHDRAWN',
+        reason: 'TL own correction 22',
+      },
+    ])
+
+    const mockTL = { id: 201, name: 'Lead Shivani', role: 'TL' }
+    renderTimesheet(mockTL)
+
+    await waitFor(() => {
+      expect(screen.getByText(/Correction History for 2026-11-26 \(2\)/i)).toBeDefined()
+      expect(screen.getByText(/TL own correction 21/i)).toBeDefined()
+      expect(screen.getByText(/TL own correction 22/i)).toBeDefined()
+    })
+    expect(screen.queryByText(/Rohan correction 7/i)).toBeNull()
+    expect(screen.queryByText(/Rohan correction 8/i)).toBeNull()
+
+    cleanup()
+
+    renderTimesheet({ id: 301, name: 'HR Rohit', role: 'HR' })
+    await waitFor(() => {
+      expect(timesheetApi.getDayView).toHaveBeenCalled()
+    })
+    expect(screen.queryByText(/Correction History for/i)).toBeNull()
+    expect(screen.queryByText(/Rohan correction 7/i)).toBeNull()
   })
 })
