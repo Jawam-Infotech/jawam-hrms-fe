@@ -2,7 +2,13 @@ import { useCallback, useEffect, useState } from 'react'
 import StatusBadge from '../../../ui/StatusBadge.jsx'
 import { hrOpsApi } from '../../../../services/api/index.js'
 import { getEmployees } from '../../../../services/api/employee.api.js'
-import { getTimesheetErrorMessage } from '../../../../utils/timesheetUtils.js'
+import { formatInstantTime, getTimesheetErrorMessage } from '../../../../utils/timesheetUtils.js'
+import {
+  ACTIVE_DIRECTIVE_STATUSES,
+  TERMINAL_DIRECTIVE_STATUSES,
+  getHistoryDirectiveProgress,
+  getOrderedWorkUpdateHistory,
+} from '../../../../utils/hrOpsUtils.js'
 
 /**
  * CEOHRWorkUpdatesCard (C-01 & H-06)
@@ -18,6 +24,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
   const [updates, setUpdates] = useState([])
   const [blockers, setBlockers] = useState([])
   const [workload, setWorkload] = useState([])
+  const [allEmployees, setAllEmployees] = useState([])
   const [hrUsers, setHrUsers] = useState([])
   const [isLoading, setIsLoading] = useState(true)
   const [errorMsg, setErrorMsg] = useState('')
@@ -71,6 +78,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
         setErrorMsg('')
 
         const allUsers = Array.isArray(usersRes) ? usersRes : (usersRes?.results || usersRes?.data || [])
+        setAllEmployees(allUsers)
         const onlyHR = allUsers.filter((u) => String(u.role || '').trim().toUpperCase() === 'HR')
         setHrUsers(onlyHR.length > 0 ? onlyHR : allUsers)
       })
@@ -88,11 +96,15 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
 
   const effectiveWorkload = workload.length > 0 ? workload : (Array.isArray(propWorkload) ? propWorkload : [])
 
-  const resolveHRName = (id) => {
-    if (id == null) return 'HR'
-    const found = hrUsers.find((u) => String(u.id) === String(id))
-    return found ? (found.name || found.full_name || found.username || `HR #${id}`) : `HR #${id}`
+  const resolveEmployeeName = (id, fallbackPrefix = 'Employee') => {
+    if (id == null) return fallbackPrefix
+    const found =
+      allEmployees.find((u) => String(u.id) === String(id)) ||
+      hrUsers.find((u) => String(u.id) === String(id))
+    return found ? (found.name || found.full_name || found.username || `${fallbackPrefix} #${id}`) : `${fallbackPrefix} #${id}`
   }
+
+  const resolveHRName = (id) => resolveEmployeeName(id, 'HR')
 
   const handleOpenAssignModal = () => {
     setNewTaskForm({
@@ -221,7 +233,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
   const totalDirectives = directives.length
   const completedCount = directives.filter((d) => String(d.status || '').toUpperCase() === 'COMPLETED').length
   const inProgressCount = directives.filter((d) =>
-    ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'CLARIFICATION_REQUESTED'].includes(String(d.status || '').toUpperCase())
+    ACTIVE_DIRECTIVE_STATUSES.includes(String(d.status || '').toUpperCase())
   ).length
 
   return (
@@ -335,28 +347,46 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
               No work updates recorded yet.
             </p>
           ) : (
-            updates.map((upd, idx) => (
+            updates.map((upd, idx) => {
+              const orderedHist = getOrderedWorkUpdateHistory(upd)
+              const latest = orderedHist[0] || null
+              const progressList = getHistoryDirectiveProgress(latest)
+              const nextActions = progressList.map((p) => p?.next_action).filter(Boolean)
+              const updDate = upd.local_date
+              const empLabel = upd.employee_id != null ? resolveEmployeeName(upd.employee_id, 'HR') : ''
+              return (
               <div
-                key={upd.id || `${upd.date}-${idx}`}
+                key={upd.id || `${updDate}-${idx}`}
                 className="rounded-2xl border border-[#e5e7eb] bg-white p-4 transition hover:border-[#bfdbfe] hover:shadow-sm"
               >
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-xs text-[#111827]">{upd.local_date || upd.date}</span>
-                      {upd.employee_name && (
-                        <span className="text-xs font-semibold text-slate-600">• {upd.employee_name}</span>
+                  <div className="flex-1 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold text-xs text-[#111827]">{updDate}</span>
+                      {empLabel && (
+                        <span className="text-xs font-semibold text-slate-600">• {empLabel}</span>
                       )}
                       {upd.late && (
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                           LATE
                         </span>
                       )}
+                      {orderedHist.length > 1 && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                          {orderedHist.length} revisions
+                        </span>
+                      )}
                     </div>
-                    <p className="mt-1 text-xs text-[#4b5563] line-clamp-2">
+                    <p className="text-xs text-[#4b5563] line-clamp-2">
                       <strong className="font-semibold text-[#111827]">Summary:</strong>{' '}
-                      {upd.today_summary || 'No summary entered.'}
+                      {latest?.today_summary || 'No summary entered.'}
                     </p>
+                    {nextActions.length > 0 && (
+                      <p className="text-[11px] text-[#4b5563] line-clamp-1">
+                        <strong className="font-semibold text-[#111827]">Next Action:</strong>{' '}
+                        {nextActions.join(' • ')}
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -367,7 +397,8 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
                   </button>
                 </div>
               </div>
-            ))
+              )
+            })
           )}
         </div>
       )}
@@ -381,7 +412,9 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
             directives.map((dir) => {
               const st = String(dir.status || '').toUpperCase()
               const isOverdue = overdueDirectiveIds.includes(dir.id)
-              const completionId = dir.latest_completion_request?.id
+              const latestCompletion = dir.latest_completion_request || null
+              const completionId = latestCompletion?.id
+              const completionDecision = latestCompletion?.decision
               return (
                 <div
                   key={dir.id}
@@ -397,6 +430,11 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
                           {dir.priority || 'MEDIUM'}
                         </span>
                         <StatusBadge status={dir.status} />
+                        {latestCompletion && (
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                            Completion: {completionDecision || 'PENDING'}
+                          </span>
+                        )}
                         {isOverdue && (
                           <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
                             OVERDUE
@@ -411,7 +449,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {!['COMPLETED', 'CANCELLED', 'ARCHIVED'].includes(st) && (
+                      {!TERMINAL_DIRECTIVE_STATUSES.includes(st) && (
                         <>
                           <button
                             type="button"
@@ -651,26 +689,94 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
       )}
 
       {/* Modal 2: Update Details */}
-      {selectedUpdate && (
+      {selectedUpdate && (() => {
+        const orderedHist = getOrderedWorkUpdateHistory(selectedUpdate)
+        const latest = orderedHist[0] || null
+        const previousRevs = orderedHist.slice(1)
+        const progressList = getHistoryDirectiveProgress(latest)
+        const latestReason = latest?.amendment_reason || latest?.reason
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-[28px] bg-white p-7 shadow-2xl space-y-4 text-xs">
+          <div className="w-full max-w-lg rounded-[28px] bg-white p-7 shadow-2xl space-y-4 text-xs max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b pb-3">
               <div>
                 <h3 className="text-lg font-black text-[#111827]">HR Work Update Details</h3>
-                <p className="text-[#6b7280]">Date: {selectedUpdate.local_date || selectedUpdate.date}</p>
+                <p className="text-[#6b7280]">
+                  Date: {selectedUpdate.local_date}
+                  {selectedUpdate.employee_id != null && ` • By: ${resolveEmployeeName(selectedUpdate.employee_id, 'HR')}`}
+                </p>
+                {latest?.recorded_at && (
+                  <p className="text-[11px] text-slate-400">
+                    Recorded: {String(latest.recorded_at).slice(0, 10)} {formatInstantTime(latest.recorded_at)}
+                  </p>
+                )}
               </div>
               <button type="button" onClick={() => setSelectedUpdate(null)} className="text-slate-400">
                 ✕
               </button>
             </div>
+            {latestReason && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-blue-900">
+                <strong className="font-bold">Amendment Reason:</strong> {latestReason}
+              </div>
+            )}
             <div>
               <p className="font-bold text-[#111827]">Today&apos;s Summary</p>
-              <p className="mt-1 rounded-xl border border-[#e5e7eb] p-3 text-[#374151]">{selectedUpdate.today_summary || '—'}</p>
+              <p className="mt-1 rounded-xl border border-[#e5e7eb] p-3 text-[#374151]">{latest?.today_summary || '—'}</p>
             </div>
             <div>
               <p className="font-bold text-[#111827]">Tomorrow&apos;s Plan</p>
-              <p className="mt-1 rounded-xl border border-[#e5e7eb] p-3 text-[#374151]">{selectedUpdate.tomorrow_plan || '—'}</p>
+              <p className="mt-1 rounded-xl border border-[#e5e7eb] p-3 text-[#374151]">{latest?.tomorrow_plan || '—'}</p>
             </div>
+            {progressList.length > 0 && (
+              <div className="space-y-2">
+                <p className="font-bold text-[#111827]">Directive Progress &amp; Next Actions</p>
+                <div className="space-y-1.5">
+                  {progressList.map((entry, eIdx) => {
+                    const matchedDir = directives.find((d) => Number(d.id) === Number(entry.directive_id ?? entry.directive))
+                    return (
+                      <div key={entry.directive_id || entry.directive || eIdx} className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-0.5">
+                        <div className="flex items-center justify-between font-semibold text-slate-900">
+                          <span>{matchedDir?.title || `Directive #${entry.directive_id ?? entry.directive}`}</span>
+                          <span>{entry.percentage ?? 0}%</span>
+                        </div>
+                        {entry.work_summary && <p className="text-slate-600">{entry.work_summary}</p>}
+                        {entry.next_action && (
+                          <p className="text-[11px] text-slate-500">
+                            <span className="font-semibold">Next Action:</span> {entry.next_action}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+            {previousRevs.length > 0 && (
+              <div className="space-y-2">
+                <p className="font-bold text-[#111827]">Previous Revisions ({previousRevs.length})</p>
+                <div className="space-y-2">
+                  {previousRevs.map((rev, rIdx) => {
+                    const revReason = rev.amendment_reason || rev.reason
+                    return (
+                      <div key={rev.id || `ceo-rev-${rIdx}`} className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-1">
+                        {rev.recorded_at && (
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            Recorded: {String(rev.recorded_at).slice(0, 10)} {formatInstantTime(rev.recorded_at)}
+                          </p>
+                        )}
+                        {revReason && (
+                          <p className="text-[11px] text-blue-800">
+                            <span className="font-semibold">Amendment Reason:</span> {revReason}
+                          </p>
+                        )}
+                        <p className="text-slate-700">{rev.today_summary || '—'}</p>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
             <div className="flex justify-end">
               <button
                 type="button"
@@ -682,7 +788,8 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
             </div>
           </div>
         </div>
-      )}
+        )
+      })()}
 
       {/* Modal 3: CEO Directive Action (deadline / reassign / cancel) */}
       {ceoDirectiveAction && (

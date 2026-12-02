@@ -190,7 +190,7 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
     })
   })
 
-  it('reads dir.latest_completion_request?.id after completion-request reload and uses original_name for evidence download', async () => {
+  it('reads dir.latest_completion_request?.id & decision after completion-request reload and uses original_name for evidence download', async () => {
     hrOpsApi.getDirectives
       .mockResolvedValueOnce([
         {
@@ -198,7 +198,7 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
           title: 'Complete Q4 Audit',
           domain: 'HR',
           priority: 'HIGH',
-          status: 'ASSIGNED',
+          status: 'IN_PROGRESS',
           guidance: 'Finalize all records',
           due_date: '2026-12-15',
           latest_completion_request: null,
@@ -210,10 +210,14 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
           title: 'Complete Q4 Audit',
           domain: 'HR',
           priority: 'HIGH',
-          status: 'IN_PROGRESS',
+          status: 'REOPENED',
           guidance: 'Finalize all records',
           due_date: '2026-12-15',
-          latest_completion_request: { id: 55 },
+          latest_completion_request: {
+            id: 55,
+            requested_at: '2026-12-01T14:00:00+05:30',
+            decision: 'REOPENED',
+          },
         },
       ])
     hrOpsApi.requestDirectiveCompletion.mockResolvedValue({
@@ -246,6 +250,7 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
     await waitFor(() => {
       expect(hrOpsApi.requestDirectiveCompletion).toHaveBeenCalledWith(9, { summary: '', files: [] })
       expect(screen.getByRole('button', { name: 'Evidence' })).toBeDefined()
+      expect(screen.getByText('Completion: REOPENED')).toBeDefined()
     })
 
     // Simulate full page reload: fresh render reads dir.latest_completion_request?.id from GET /hr-ops/directives/
@@ -275,7 +280,59 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
     window.URL.revokeObjectURL = origRevokeObjectURL
   })
 
-  it('excludes REOPENED from active directives, enforces integer 0-100 percentage, and prefills amend from local_date & history', async () => {
+  it('separates directive actions cleanly for REOPENED and terminal statuses (HIGH-2)', async () => {
+    hrOpsApi.getDirectives.mockResolvedValue([
+      { id: 1, title: 'Assigned Dir', status: 'ASSIGNED', latest_completion_request: null },
+      { id: 2, title: 'Clarify Dir', status: 'CLARIFICATION_REQUESTED', latest_completion_request: null },
+      { id: 3, title: 'Reopened Dir', status: 'REOPENED', latest_completion_request: { id: 44, decision: 'REOPENED' } },
+      { id: 4, title: 'Completed Dir', status: 'COMPLETED', latest_completion_request: { id: 45, decision: 'APPROVED' } },
+      { id: 5, title: 'Cancelled Dir', status: 'CANCELLED', latest_completion_request: null },
+      { id: 6, title: 'Archived Dir', status: 'ARCHIVED', latest_completion_request: null },
+    ])
+
+    const { within } = await import('@testing-library/react')
+    render(<WorkUpdate />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Reopened Dir')).toBeDefined()
+    })
+
+    const cardFor = (title) => screen.getByText(title).closest('.rounded-\\[24px\\]')
+
+    // ASSIGNED: Accept, Log Update, Clarify, Cancel Request (no Request Completion)
+    const assigned = within(cardFor('Assigned Dir'))
+    expect(assigned.getByRole('button', { name: 'Accept' })).toBeDefined()
+    expect(assigned.getByRole('button', { name: 'Log Update' })).toBeDefined()
+    expect(assigned.getByRole('button', { name: 'Cancel Request' })).toBeDefined()
+    expect(assigned.queryByRole('button', { name: 'Request Completion' })).toBeNull()
+
+    // CLARIFICATION_REQUESTED: Log Update, Clarify, Cancel Request (no Request Completion)
+    const clarify = within(cardFor('Clarify Dir'))
+    expect(clarify.getByRole('button', { name: 'Log Update' })).toBeDefined()
+    expect(clarify.getByRole('button', { name: 'Cancel Request' })).toBeDefined()
+    expect(clarify.queryByRole('button', { name: 'Request Completion' })).toBeNull()
+
+    // REOPENED: Request Completion + Cancel Request + Evidence (NO Log Update, Clarify, or Accept)
+    const reopened = within(cardFor('Reopened Dir'))
+    expect(reopened.getByRole('button', { name: 'Request Completion' })).toBeDefined()
+    expect(reopened.getByRole('button', { name: 'Cancel Request' })).toBeDefined()
+    expect(reopened.getByRole('button', { name: 'Evidence' })).toBeDefined()
+    expect(reopened.queryByRole('button', { name: 'Log Update' })).toBeNull()
+    expect(reopened.queryByRole('button', { name: 'Clarify' })).toBeNull()
+    expect(reopened.queryByRole('button', { name: 'Accept' })).toBeNull()
+
+    // Terminal statuses (COMPLETED, CANCELLED, ARCHIVED): no mutation action buttons
+    for (const termTitle of ['Completed Dir', 'Cancelled Dir', 'Archived Dir']) {
+      const term = within(cardFor(termTitle))
+      expect(term.queryByRole('button', { name: 'Accept' })).toBeNull()
+      expect(term.queryByRole('button', { name: 'Log Update' })).toBeNull()
+      expect(term.queryByRole('button', { name: 'Clarify' })).toBeNull()
+      expect(term.queryByRole('button', { name: 'Request Completion' })).toBeNull()
+      expect(term.queryByRole('button', { name: 'Cancel Request' })).toBeNull()
+    }
+  })
+
+  it('sorts non-chronological history by recorded_at, shows previous revisions, prefills amend via directive_progress, and enforces 0-100 integer boundary validation', async () => {
     hrOpsApi.getDirectives.mockResolvedValue([
       {
         id: 9,
@@ -302,32 +359,48 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
         guidance: 'Reopened directive should not be treated as active',
       },
     ])
+    // Intentionally non-chronological history entries with recorded_at + directive_progress
     hrOpsApi.getWorkUpdates.mockResolvedValue([
       {
         id: 51,
+        employee_id: 14,
         local_date: '2026-12-01',
         late: false,
         history: [
           {
-            version: 1,
-            today_summary: 'Initial summary v1',
-            tomorrow_plan: 'Initial plan v1',
-            progress_entries: [
-              { directive_id: 9, percentage: 30, work_summary: 'v1 audit work', next_action: 'Step 1' },
+            id: 2,
+            recorded_at: '2026-12-01T17:00:00+05:30',
+            today_summary: 'Middle summary rev',
+            tomorrow_plan: 'Middle plan rev',
+            amendment_reason: 'Midday sync adjustment',
+            directive_progress: [
+              { directive_id: 9, percentage: 50, work_summary: 'Middle audit', next_action: 'Mid step' },
             ],
           },
           {
-            version: 2,
-            today_summary: 'Latest summary from history v2',
-            tomorrow_plan: 'Latest plan from history v2',
-            progress_entries: [
-              { directive_id: 9, percentage: 75, work_summary: 'v2 audit work', next_action: 'Finalize audit' },
+            id: 3,
+            recorded_at: '2026-12-01T19:15:00+05:30',
+            today_summary: 'Newest summary by recorded_at',
+            tomorrow_plan: 'Newest plan by recorded_at',
+            amendment_reason: 'Final evening correction',
+            directive_progress: [
+              { directive_id: 9, percentage: 75, work_summary: 'v3 audit work', next_action: 'Finalize audit' },
               { directive_id: 10, percentage: 40, work_summary: 'Clarified policy items', next_action: 'Get signoff' },
+            ],
+          },
+          {
+            id: 1,
+            recorded_at: '2026-12-01T15:00:00+05:30',
+            today_summary: 'Earliest initial summary',
+            tomorrow_plan: 'Initial plan',
+            directive_progress: [
+              { directive_id: 9, percentage: 20, work_summary: 'Started audit', next_action: 'Continue' },
             ],
           },
         ],
       },
     ])
+    hrOpsApi.submitWorkUpdate.mockResolvedValue({ date: '2026-12-01', late: false })
     hrOpsApi.amendWorkUpdate.mockResolvedValue({ date: '2026-12-01', late: false })
 
     render(<WorkUpdate />)
@@ -337,7 +410,7 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
       expect(screen.getByText('Active Directives').parentElement.textContent).toContain('2')
     })
 
-    // 1. Open Submit modal and test integer 0-100 percentage validation + REOPENED exclusion
+    // 1. Boundary validation tests for integer percentage 0-100: invalid (-1, 101, 45.5, empty '') vs valid (0, 100)
     fireEvent.click(screen.getByRole('button', { name: /\+ Submit Daily Update/i }))
     await waitFor(() => {
       expect(screen.getByText(/Active Directive Progress Entries \(2\)/i)).toBeDefined()
@@ -345,34 +418,51 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
     expect(screen.queryByLabelText('Percentage for Reopened Audit Followup')).toBeNull()
 
     fireEvent.change(screen.getByLabelText("Today's Summary"), { target: { value: 'Daily summary' } })
-    fireEvent.change(screen.getByLabelText('Percentage for Complete Q4 Audit'), { target: { value: '45.5' } })
     fireEvent.change(screen.getByLabelText('Work summary for Complete Q4 Audit'), { target: { value: 'Halfway' } })
-    fireEvent.change(screen.getByLabelText('Percentage for Policy Handbook Update'), { target: { value: '50' } })
+    fireEvent.change(screen.getByLabelText('Percentage for Policy Handbook Update'), { target: { value: '100' } })
     fireEvent.change(screen.getByLabelText('Work summary for Policy Handbook Update'), { target: { value: 'Drafted' } })
 
+    for (const invalidPct of ['-1', '101', '45.5', '']) {
+      fireEvent.change(screen.getByLabelText('Percentage for Complete Q4 Audit'), { target: { value: invalidPct } })
+      fireEvent.submit(screen.getByRole('button', { name: 'Submit Update' }).closest('form'))
+      await waitFor(() => {
+        expect(screen.getAllByText(/must be an integer between 0 and 100/i).length).toBeGreaterThan(0)
+      })
+      expect(hrOpsApi.submitWorkUpdate).not.toHaveBeenCalled()
+    }
+
+    // Valid boundaries: 0 and 100 succeed
+    fireEvent.change(screen.getByLabelText('Percentage for Complete Q4 Audit'), { target: { value: '0' } })
     fireEvent.submit(screen.getByRole('button', { name: 'Submit Update' }).closest('form'))
-
     await waitFor(() => {
-      expect(screen.getAllByText(/must be an integer between 0 and 100/i).length).toBeGreaterThan(0)
+      expect(hrOpsApi.submitWorkUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          progress_entries: [
+            expect.objectContaining({ directive_id: 9, percentage: 0 }),
+            expect.objectContaining({ directive_id: 10, percentage: 100 }),
+          ],
+        })
+      )
     })
-    expect(hrOpsApi.submitWorkUpdate).not.toHaveBeenCalled()
 
-    // Close modal and test Work Updates tab Amend prefill from local_date & history
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    // 2. Work Updates History tab shows newest recorded_at snapshot, amendment reason, AND previous revisions
     fireEvent.click(screen.getByRole('button', { name: /Work Updates \(1\)/i }))
-
     await waitFor(() => {
       expect(screen.getByText('2026-12-01')).toBeDefined()
-      expect(screen.getByText('Latest summary from history v2')).toBeDefined()
+      expect(screen.getByText('Newest summary by recorded_at')).toBeDefined()
+      expect(screen.getByText('Final evening correction')).toBeDefined()
+      expect(screen.getByText(/Previous Revisions \(2\)/i)).toBeDefined()
+      expect(screen.getByText('Middle summary rev')).toBeDefined()
+      expect(screen.getByText('Earliest initial summary')).toBeDefined()
     })
 
+    // 3. Amend prefill populates from latest recorded_at directive_progress
     fireEvent.click(screen.getByRole('button', { name: 'Amend' }))
-
     await waitFor(() => {
       expect(screen.getByLabelText('Update Date').value).toBe('2026-12-01')
-      expect(screen.getByLabelText("Today's Summary").value).toBe('Latest summary from history v2')
+      expect(screen.getByLabelText("Today's Summary").value).toBe('Newest summary by recorded_at')
       expect(screen.getByLabelText('Percentage for Complete Q4 Audit').value).toBe('75')
-      expect(screen.getByLabelText('Work summary for Complete Q4 Audit').value).toBe('v2 audit work')
+      expect(screen.getByLabelText('Work summary for Complete Q4 Audit').value).toBe('v3 audit work')
       expect(screen.getByLabelText('Next action for Complete Q4 Audit').value).toBe('Finalize audit')
       expect(screen.getByLabelText('Percentage for Policy Handbook Update').value).toBe('40')
     })
@@ -382,9 +472,9 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
       expect(hrOpsApi.amendWorkUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           date: '2026-12-01',
-          today_summary: 'Latest summary from history v2',
+          today_summary: 'Newest summary by recorded_at',
           progress_entries: [
-            expect.objectContaining({ directive_id: 9, percentage: 75, work_summary: 'v2 audit work' }),
+            expect.objectContaining({ directive_id: 9, percentage: 75, work_summary: 'v3 audit work' }),
             expect.objectContaining({ directive_id: 10, percentage: 40, work_summary: 'Clarified policy items' }),
           ],
         })

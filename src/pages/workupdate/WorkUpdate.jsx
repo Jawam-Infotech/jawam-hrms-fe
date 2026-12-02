@@ -2,7 +2,15 @@ import { useCallback, useEffect, useState } from 'react'
 import DashboardLayout from '../../layouts/DashboardLayout'
 import StatusBadge from '../../components/ui/StatusBadge.jsx'
 import { hrOpsApi, timesheetApi } from '../../services/api/index.js'
-import { getTimesheetErrorMessage } from '../../utils/timesheetUtils.js'
+import { formatInstantTime, getTimesheetErrorMessage } from '../../utils/timesheetUtils.js'
+import {
+  ACTIVE_DIRECTIVE_STATUSES,
+  COMPLETION_REQUEST_ALLOWED_STATUSES,
+  TERMINAL_DIRECTIVE_STATUSES,
+  getHistoryDirectiveProgress,
+  getLatestWorkUpdateSnapshot,
+  getOrderedWorkUpdateHistory,
+} from '../../utils/hrOpsUtils.js'
 
 /**
  * HR Work Update & HR Operations Workspace (C-01)
@@ -12,37 +20,6 @@ import { getTimesheetErrorMessage } from '../../utils/timesheetUtils.js'
  * - GET / POST /hr-ops/work-updates/ + /hr-ops/work-updates/amend/
  * - GET /hr-ops/completions/{id}/evidence/ & GET /hr-ops/evidence/{id}/download/
  */
-const ACTIVE_DIRECTIVE_STATUSES = ['ASSIGNED', 'ACCEPTED', 'IN_PROGRESS', 'CLARIFICATION_REQUESTED']
-
-function getLatestWorkUpdateSnapshot(upd) {
-  if (!upd) return null
-  const hist = Array.isArray(upd.history) ? upd.history : []
-  if (hist.length === 0) return upd
-  const best = hist.reduce((acc, item) => {
-    if (!acc) return item
-    if (item?.version != null && acc?.version != null) {
-      return Number(item.version) >= Number(acc.version) ? item : acc
-    }
-    const tItem = item?.amended_at || item?.created_at || item?.updated_at
-    const tAcc = acc?.amended_at || acc?.created_at || acc?.updated_at
-    if (tItem && tAcc) {
-      return new Date(tItem).getTime() >= new Date(tAcc).getTime() ? item : acc
-    }
-    return item
-  }, null)
-  return {
-    ...best,
-    today_summary: best?.today_summary ?? upd.today_summary ?? '',
-    tomorrow_plan: best?.tomorrow_plan ?? upd.tomorrow_plan ?? '',
-    progress_entries:
-      Array.isArray(best?.progress_entries) && best.progress_entries.length > 0
-        ? best.progress_entries
-        : Array.isArray(upd.progress_entries)
-        ? upd.progress_entries
-        : [],
-  }
-}
-
 function WorkUpdate() {
   const [directives, setDirectives] = useState([])
   const [workItems, setWorkItems] = useState([])
@@ -135,12 +112,12 @@ function WorkUpdate() {
   const handleOpenDailyUpdate = (amend = false, preselectedDirective = null, preselectedWorkItem = null, updateRecord = null) => {
     setActionError('')
     setIsAmendMode(amend)
-    const targetDate = updateRecord?.local_date || updateRecord?.date || companyDate || ''
+    const targetDate = updateRecord?.local_date || companyDate || ''
     const existingForDate = amend
-      ? updateRecord || (targetDate ? updates.find((u) => (u.local_date || u.date) === targetDate) : null)
+      ? updateRecord || (targetDate ? updates.find((u) => u.local_date === targetDate) : null)
       : null
     const snapshot = getLatestWorkUpdateSnapshot(existingForDate)
-    const existingEntries = Array.isArray(snapshot?.progress_entries) ? snapshot.progress_entries : []
+    const existingEntries = getHistoryDirectiveProgress(snapshot)
 
     const activeDirs = directives.filter((d) =>
       ACTIVE_DIRECTIVE_STATUSES.includes(String(d.status || '').toUpperCase())
@@ -521,7 +498,13 @@ function WorkUpdate() {
             ) : (
               directives.map((dir) => {
                 const st = String(dir.status || '').toUpperCase()
-                const completionId = dir.latest_completion_request?.id
+                const latestCompletion = dir.latest_completion_request || null
+                const completionId = latestCompletion?.id
+                const completionDecision = latestCompletion?.decision
+                const isTerminal = TERMINAL_DIRECTIVE_STATUSES.includes(st)
+                const canLogUpdate = ACTIVE_DIRECTIVE_STATUSES.includes(st)
+                const canRequestCompletion = COMPLETION_REQUEST_ALLOWED_STATUSES.includes(st)
+                const canCancelRequest = !isTerminal
                 return (
                   <div key={dir.id} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -536,6 +519,11 @@ function WorkUpdate() {
                             </span>
                           )}
                           <StatusBadge status={dir.status} />
+                          {latestCompletion && (
+                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-700">
+                              Completion: {completionDecision || 'PENDING'}
+                            </span>
+                          )}
                           {dir.due_date && (
                             <span className="text-[11px] font-semibold text-slate-500">Due: {dir.due_date}</span>
                           )}
@@ -554,7 +542,7 @@ function WorkUpdate() {
                             Accept
                           </button>
                         )}
-                        {ACTIVE_DIRECTIVE_STATUSES.includes(st) && (
+                        {canLogUpdate && (
                           <>
                             <button
                               type="button"
@@ -573,28 +561,32 @@ function WorkUpdate() {
                             >
                               Clarify
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDirectiveModal({ directive: dir, action: 'completion-request' })
-                                setDirectiveInputText('')
-                                setCompletionFiles([])
-                              }}
-                              className="rounded-full border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
-                            >
-                              Request Completion
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDirectiveModal({ directive: dir, action: 'cancel-request' })
-                                setDirectiveInputText('')
-                              }}
-                              className="rounded-full border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
-                            >
-                              Cancel Request
-                            </button>
                           </>
+                        )}
+                        {canRequestCompletion && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDirectiveModal({ directive: dir, action: 'completion-request' })
+                              setDirectiveInputText('')
+                              setCompletionFiles([])
+                            }}
+                            className="rounded-full border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            Request Completion
+                          </button>
+                        )}
+                        {canCancelRequest && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDirectiveModal({ directive: dir, action: 'cancel-request' })
+                              setDirectiveInputText('')
+                            }}
+                            className="rounded-full border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                          >
+                            Cancel Request
+                          </button>
                         )}
                         {completionId && (
                           <button
@@ -690,16 +682,24 @@ function WorkUpdate() {
               </div>
             ) : (
               updates.map((upd, idx) => {
-                const snap = getLatestWorkUpdateSnapshot(upd)
-                const updDate = upd.local_date || upd.date
+                const orderedHist = getOrderedWorkUpdateHistory(upd)
+                const snap = orderedHist[0] || null
+                const previousRevs = orderedHist.slice(1)
+                const updDate = upd.local_date
+                const amendmentReason = snap?.amendment_reason || snap?.reason
                 return (
                 <div key={upd.id || `${updDate}-${idx}`} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
                   <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#f1f5f9] pb-3">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-black text-sm text-[#111827]">{updDate}</span>
                       {upd.late && (
                         <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
                           LATE
+                        </span>
+                      )}
+                      {snap?.recorded_at && (
+                        <span className="text-[11px] text-slate-500">
+                          Recorded: {String(snap.recorded_at).slice(0, 10)} {formatInstantTime(snap.recorded_at)}
                         </span>
                       )}
                     </div>
@@ -711,6 +711,11 @@ function WorkUpdate() {
                       Amend
                     </button>
                   </div>
+                  {amendmentReason && (
+                    <p className="rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-900">
+                      <strong className="font-bold">Amendment Reason:</strong> {amendmentReason}
+                    </p>
+                  )}
                   <div className="grid gap-3 sm:grid-cols-2 text-xs">
                     <div className="rounded-xl bg-[#f8fafc] p-3 border border-[#f1f5f9]">
                       <p className="font-bold text-[#111827]">Today&apos;s Summary</p>
@@ -721,6 +726,36 @@ function WorkUpdate() {
                       <p className="mt-1 text-slate-600">{snap?.tomorrow_plan || '—'}</p>
                     </div>
                   </div>
+                  {previousRevs.length > 0 && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2 text-xs">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Previous Revisions ({previousRevs.length})
+                      </p>
+                      <div className="space-y-2">
+                        {previousRevs.map((rev, rIdx) => {
+                          const revReason = rev.amendment_reason || rev.reason
+                          return (
+                            <div key={rev.id || `${upd.id}-rev-${rIdx}`} className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1">
+                              {rev.recorded_at && (
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  Recorded: {String(rev.recorded_at).slice(0, 10)} {formatInstantTime(rev.recorded_at)}
+                                </p>
+                              )}
+                              {revReason && (
+                                <p className="text-[11px] text-blue-800">
+                                  <strong className="font-semibold">Amendment Reason:</strong> {revReason}
+                                </p>
+                              )}
+                              <p className="text-slate-700">{rev.today_summary || '—'}</p>
+                              {rev.tomorrow_plan && (
+                                <p className="text-[11px] text-slate-500">Plan: {rev.tomorrow_plan}</p>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
                 )
               })
