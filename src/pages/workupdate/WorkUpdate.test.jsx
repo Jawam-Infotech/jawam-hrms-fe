@@ -280,9 +280,11 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
     window.URL.revokeObjectURL = origRevokeObjectURL
   })
 
-  it('separates directive actions cleanly for REOPENED and terminal statuses (HIGH-2)', async () => {
+  it('separates directive actions cleanly for ASSIGNED Clarify, REOPENED, and terminal statuses (HIGH-2)', async () => {
     hrOpsApi.getDirectives.mockResolvedValue([
       { id: 1, title: 'Assigned Dir', status: 'ASSIGNED', latest_completion_request: null },
+      { id: 7, title: 'Accepted Dir', status: 'ACCEPTED', latest_completion_request: null },
+      { id: 8, title: 'InProgress Dir', status: 'IN_PROGRESS', latest_completion_request: null },
       { id: 2, title: 'Clarify Dir', status: 'CLARIFICATION_REQUESTED', latest_completion_request: null },
       { id: 3, title: 'Reopened Dir', status: 'REOPENED', latest_completion_request: { id: 44, decision: 'REOPENED' } },
       { id: 4, title: 'Completed Dir', status: 'COMPLETED', latest_completion_request: { id: 45, decision: 'APPROVED' } },
@@ -303,13 +305,25 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
     const assigned = within(cardFor('Assigned Dir'))
     expect(assigned.getByRole('button', { name: 'Accept' })).toBeDefined()
     expect(assigned.getByRole('button', { name: 'Log Update' })).toBeDefined()
+    expect(assigned.getByRole('button', { name: 'Clarify' })).toBeDefined()
     expect(assigned.getByRole('button', { name: 'Cancel Request' })).toBeDefined()
     expect(assigned.queryByRole('button', { name: 'Request Completion' })).toBeNull()
 
-    // CLARIFICATION_REQUESTED: Log Update, Clarify, Cancel Request (no Request Completion)
+    // ACCEPTED & IN_PROGRESS: Log Update, Request Completion, Cancel Request (NO Clarify, NO Accept)
+    for (const activeTitle of ['Accepted Dir', 'InProgress Dir']) {
+      const card = within(cardFor(activeTitle))
+      expect(card.getByRole('button', { name: 'Log Update' })).toBeDefined()
+      expect(card.getByRole('button', { name: 'Request Completion' })).toBeDefined()
+      expect(card.getByRole('button', { name: 'Cancel Request' })).toBeDefined()
+      expect(card.queryByRole('button', { name: 'Clarify' })).toBeNull()
+      expect(card.queryByRole('button', { name: 'Accept' })).toBeNull()
+    }
+
+    // CLARIFICATION_REQUESTED: Log Update, Cancel Request (NO Clarify, NO Request Completion)
     const clarify = within(cardFor('Clarify Dir'))
     expect(clarify.getByRole('button', { name: 'Log Update' })).toBeDefined()
     expect(clarify.getByRole('button', { name: 'Cancel Request' })).toBeDefined()
+    expect(clarify.queryByRole('button', { name: 'Clarify' })).toBeNull()
     expect(clarify.queryByRole('button', { name: 'Request Completion' })).toBeNull()
 
     // REOPENED: Request Completion + Cancel Request + Evidence (NO Log Update, Clarify, or Accept)
@@ -369,20 +383,24 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
         history: [
           {
             id: 2,
-            recorded_at: '2026-12-01T17:00:00+05:30',
+            kind: 'AMENDMENT',
+            parent_id: 1,
+            recorded_at: '2026-12-01T11:30:00Z',
             today_summary: 'Middle summary rev',
             tomorrow_plan: 'Middle plan rev',
-            amendment_reason: 'Midday sync adjustment',
+            reason: 'Midday sync adjustment',
             directive_progress: [
               { directive_id: 9, percentage: 50, work_summary: 'Middle audit', next_action: 'Mid step' },
             ],
           },
           {
             id: 3,
-            recorded_at: '2026-12-01T19:15:00+05:30',
+            kind: 'AMENDMENT',
+            parent_id: 2,
+            recorded_at: '2026-12-01T13:45:00Z',
             today_summary: 'Newest summary by recorded_at',
             tomorrow_plan: 'Newest plan by recorded_at',
-            amendment_reason: 'Final evening correction',
+            reason: 'Final evening correction',
             directive_progress: [
               { directive_id: 9, percentage: 75, work_summary: 'v3 audit work', next_action: 'Finalize audit' },
               { directive_id: 10, percentage: 40, work_summary: 'Clarified policy items', next_action: 'Get signoff' },
@@ -390,9 +408,12 @@ describe('WorkUpdate Page (C-01 Live HR Ops API Integration)', () => {
           },
           {
             id: 1,
-            recorded_at: '2026-12-01T15:00:00+05:30',
+            kind: 'SUBMISSION',
+            parent_id: null,
+            recorded_at: '2026-12-01T09:30:00Z',
             today_summary: 'Earliest initial summary',
             tomorrow_plan: 'Initial plan',
+            reason: '',
             directive_progress: [
               { directive_id: 9, percentage: 20, work_summary: 'Started audit', next_action: 'Continue' },
             ],

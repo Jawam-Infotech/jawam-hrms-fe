@@ -502,6 +502,7 @@ function WorkUpdate() {
                 const completionId = latestCompletion?.id
                 const completionDecision = latestCompletion?.decision
                 const isTerminal = TERMINAL_DIRECTIVE_STATUSES.includes(st)
+                const canClarify = st === 'ASSIGNED'
                 const canLogUpdate = ACTIVE_DIRECTIVE_STATUSES.includes(st)
                 const canRequestCompletion = COMPLETION_REQUEST_ALLOWED_STATUSES.includes(st)
                 const canCancelRequest = !isTerminal
@@ -543,25 +544,25 @@ function WorkUpdate() {
                           </button>
                         )}
                         {canLogUpdate && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenDailyUpdate(false, dir)}
-                              className="rounded-full bg-[#2563eb] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#1d4ed8]"
-                            >
-                              Log Update
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDirectiveModal({ directive: dir, action: 'clarify' })
-                                setDirectiveInputText('')
-                              }}
-                              className="rounded-full border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
-                            >
-                              Clarify
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDailyUpdate(false, dir)}
+                            className="rounded-full bg-[#2563eb] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#1d4ed8]"
+                          >
+                            Log Update
+                          </button>
+                        )}
+                        {canClarify && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDirectiveModal({ directive: dir, action: 'clarify' })
+                              setDirectiveInputText('')
+                            }}
+                            className="rounded-full border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                          >
+                            Clarify
+                          </button>
                         )}
                         {canRequestCompletion && (
                           <button
@@ -686,7 +687,7 @@ function WorkUpdate() {
                 const snap = orderedHist[0] || null
                 const previousRevs = orderedHist.slice(1)
                 const updDate = upd.local_date
-                const amendmentReason = snap?.amendment_reason || snap?.reason
+                const amendmentReason = snap?.reason || snap?.amendment_reason
                 return (
                 <div key={upd.id || `${updDate}-${idx}`} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
                   <div className="flex items-center justify-between flex-wrap gap-2 border-b border-[#f1f5f9] pb-3">
@@ -733,7 +734,7 @@ function WorkUpdate() {
                       </p>
                       <div className="space-y-2">
                         {previousRevs.map((rev, rIdx) => {
-                          const revReason = rev.amendment_reason || rev.reason
+                          const revReason = rev.reason || rev.amendment_reason
                           return (
                             <div key={rev.id || `${upd.id}-rev-${rIdx}`} className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1">
                               {rev.recorded_at && (

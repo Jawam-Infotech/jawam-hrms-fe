@@ -10,6 +10,53 @@ import {
   getOrderedWorkUpdateHistory,
 } from '../../../../utils/hrOpsUtils.js'
 
+function formatEmployeeDisplayName(user) {
+  if (!user || typeof user !== 'object') return ''
+  const first = String(user.first_name || '').trim()
+  const last = String(user.last_name || '').trim()
+  const fullName = [first, last].filter(Boolean).join(' ').trim()
+  if (fullName) return fullName
+  const username = String(user.username || '').trim()
+  return username || ''
+}
+
+async function fetchAllHREmployees() {
+  const collected = []
+  const seenIds = new Set()
+  let page = 1
+  const MAX_PAGES = 50
+
+  while (page <= MAX_PAGES) {
+    const res = await getEmployees({ page, role: 'HR' })
+    const batch = Array.isArray(res)
+      ? res
+      : Array.isArray(res?.results)
+      ? res.results
+      : Array.isArray(res?.data)
+      ? res.data
+      : []
+
+    if (batch.length === 0) break
+
+    let addedOnPage = 0
+    for (const user of batch) {
+      if (!user || typeof user !== 'object') continue
+      if (user.id != null) {
+        const key = String(user.id)
+        if (seenIds.has(key)) continue
+        seenIds.add(key)
+      }
+      collected.push(user)
+      addedOnPage += 1
+    }
+
+    if (Array.isArray(res) || !res?.next || addedOnPage === 0) break
+    page += 1
+  }
+
+  return collected
+}
+
 /**
  * CEOHRWorkUpdatesCard (C-01 & H-06)
  * Integrates live backend HR Ops APIs for CEO oversight:
@@ -67,7 +114,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
       hrOpsApi.getWorkUpdates(),
       hrOpsApi.getBlockers({ status: 'OPEN' }).catch(() => []),
       hrOpsApi.getCEOWorkload().catch(() => []),
-      getEmployees().catch(() => []),
+      fetchAllHREmployees().catch(() => []),
     ])
       .then(([dirRes, updRes, blkRes, wlRes, usersRes]) => {
         if (!isMounted) return
@@ -77,7 +124,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
         setWorkload(Array.isArray(wlRes) ? wlRes : (wlRes?.results || []))
         setErrorMsg('')
 
-        const allUsers = Array.isArray(usersRes) ? usersRes : (usersRes?.results || usersRes?.data || [])
+        const allUsers = Array.isArray(usersRes) ? usersRes : []
         setAllEmployees(allUsers)
         const onlyHR = allUsers.filter((u) => String(u.role || '').trim().toUpperCase() === 'HR')
         setHrUsers(onlyHR.length > 0 ? onlyHR : allUsers)
@@ -96,12 +143,13 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
 
   const effectiveWorkload = workload.length > 0 ? workload : (Array.isArray(propWorkload) ? propWorkload : [])
 
-  const resolveEmployeeName = (id, fallbackPrefix = 'Employee') => {
+  const resolveEmployeeName = (id, fallbackPrefix = 'HR') => {
     if (id == null) return fallbackPrefix
     const found =
       allEmployees.find((u) => String(u.id) === String(id)) ||
       hrUsers.find((u) => String(u.id) === String(id))
-    return found ? (found.name || found.full_name || found.username || `${fallbackPrefix} #${id}`) : `${fallbackPrefix} #${id}`
+    const displayName = formatEmployeeDisplayName(found)
+    return displayName || `${fallbackPrefix} #${id}`
   }
 
   const resolveHRName = (id) => resolveEmployeeName(id, 'HR')
@@ -619,7 +667,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
                     <option value="">Select HR</option>
                     {hrUsers.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.name || u.username || `HR #${u.id}`}
+                        {formatEmployeeDisplayName(u) || `HR #${u.id}`}
                       </option>
                     ))}
                   </select>
@@ -694,7 +742,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
         const latest = orderedHist[0] || null
         const previousRevs = orderedHist.slice(1)
         const progressList = getHistoryDirectiveProgress(latest)
-        const latestReason = latest?.amendment_reason || latest?.reason
+        const latestReason = latest?.reason || latest?.amendment_reason
         return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
           <div className="w-full max-w-lg rounded-[28px] bg-white p-7 shadow-2xl space-y-4 text-xs max-h-[85vh] overflow-y-auto">
@@ -757,7 +805,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
                 <p className="font-bold text-[#111827]">Previous Revisions ({previousRevs.length})</p>
                 <div className="space-y-2">
                   {previousRevs.map((rev, rIdx) => {
-                    const revReason = rev.amendment_reason || rev.reason
+                    const revReason = rev.reason || rev.amendment_reason
                     return (
                       <div key={rev.id || `ceo-rev-${rIdx}`} className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-1">
                         {rev.recorded_at && (
@@ -832,7 +880,7 @@ function CEOHRWorkUpdatesCard({ hrWorkload: propWorkload = null, overdueDirectiv
                     <option value="">Select HR</option>
                     {hrUsers.map((u) => (
                       <option key={u.id} value={u.id}>
-                        {u.name || u.username || `HR #${u.id}`}
+                        {formatEmployeeDisplayName(u) || `HR #${u.id}`}
                       </option>
                     ))}
                   </select>
