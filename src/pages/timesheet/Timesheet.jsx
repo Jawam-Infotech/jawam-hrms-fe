@@ -1487,6 +1487,12 @@ function DayCalendarView({
   )
 }
 
+// Hours label for a target given in minutes, derived from the value itself: 2400 -> "40h", 2160 -> "36h", 0 -> "0h".
+function formatTargetHours(minutes) {
+  const hours = Math.round((minutes / 60) * 10) / 10
+  return `${hours}h`
+}
+
 function WeekCalendarView({
   weekDates,
   selectedDate,
@@ -1498,10 +1504,21 @@ function WeekCalendarView({
   onSelectDate,
 }) {
   const weekDayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-  const targetMinutes = weeklyData?.target_minutes || 2400 // 40 hours default (TS-D-53)
+  // The company weekly target is sent to CEO and HR only (owner-approved B4 policy). Every other role receives no
+  // target_minutes or difference_minutes. Nothing here invents a target: anything derived from it is computed only when
+  // the backend sent it. Zero is a valid target, so the checks are type checks, not truthiness checks.
+  const hasTarget = typeof weeklyData?.target_minutes === 'number' && Number.isFinite(weeklyData.target_minutes)
+  const targetMinutes = hasTarget ? weeklyData.target_minutes : null
   const totalLoggedMinutes = weeklyData?.total_minutes || 0
-  const progressPercent = Math.min(100, Math.round((totalLoggedMinutes / targetMinutes) * 100))
-  const differenceMinutes = weeklyData?.difference_minutes ?? (totalLoggedMinutes - targetMinutes)
+  const progressPercent = hasTarget && targetMinutes > 0
+    ? Math.min(100, Math.round((totalLoggedMinutes / targetMinutes) * 100))
+    : 0
+  const differenceMinutes = hasTarget
+    ? (typeof weeklyData.difference_minutes === 'number'
+      ? weeklyData.difference_minutes
+      : totalLoggedMinutes - targetMinutes)
+    : null
+  const targetHoursLabel = hasTarget ? formatTargetHours(targetMinutes) : null
   const governanceMinutes = weeklyData?.governance_minutes || 0
   const projectMinutes = weeklyData?.project_minutes || {}
 
@@ -1520,7 +1537,9 @@ function WeekCalendarView({
       <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between rounded-2xl border border-[#e5e7eb] bg-white p-6 shadow-sm">
         <div>
           <div className="flex items-center gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Weekly Target Progress</span>
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+              {hasTarget ? 'Weekly Target Progress' : 'This Week'}
+            </span>
             <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">
               Informational (TS-D-53)
             </span>
@@ -1528,26 +1547,34 @@ function WeekCalendarView({
           </div>
           <div className="flex items-baseline gap-3 mt-1.5 flex-wrap">
             <span className="text-3xl font-black text-[#111827]">{formatMinutes(totalLoggedMinutes)}</span>
-            <span className="text-sm font-medium text-slate-500">/ {formatMinutes(targetMinutes)} Target</span>
-            {differenceMinutes >= 0 ? (
-              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 border border-emerald-200">
-                {differenceMinutes === 0 ? 'On Target (40h)' : `+${formatMinutes(differenceMinutes)} ahead`}
-              </span>
+            {hasTarget ? (
+              <>
+                <span className="text-sm font-medium text-slate-500">/ {formatMinutes(targetMinutes)} Target</span>
+                {differenceMinutes >= 0 ? (
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 border border-emerald-200">
+                    {differenceMinutes === 0 ? `On Target (${targetHoursLabel})` : `+${formatMinutes(differenceMinutes)} ahead`}
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800 border border-amber-200">
+                    {formatMinutes(Math.abs(differenceMinutes))} remaining
+                  </span>
+                )}
+              </>
             ) : (
-              <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800 border border-amber-200">
-                {formatMinutes(Math.abs(differenceMinutes))} remaining
-              </span>
+              <span className="text-sm font-medium text-slate-500">logged this week</span>
             )}
           </div>
-          {/* Visual Progress Bar */}
-          <div className="mt-3 h-2.5 w-64 rounded-full bg-slate-100 overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                progressPercent >= 100 ? 'bg-emerald-500' : 'bg-blue-600'
-              }`}
-              style={{ width: `${progressPercent}%` }}
-            />
-          </div>
+          {/* Visual Progress Bar: shown only against a real target */}
+          {hasTarget && (
+            <div className="mt-3 h-2.5 w-64 rounded-full bg-slate-100 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  progressPercent >= 100 ? 'bg-emerald-500' : 'bg-blue-600'
+                }`}
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">

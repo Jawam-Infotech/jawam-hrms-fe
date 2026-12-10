@@ -111,6 +111,84 @@ describe('Timesheet Phase 4: Week View & Target Summary', () => {
     })
   })
 
+  async function openWeekView() {
+    renderTimesheet()
+    await waitFor(() => {
+      expect(screen.getByText('Log Work Session')).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Week View/i }))
+    await waitFor(() => {
+      expect(timesheetApi.getWeeklySummary).toHaveBeenCalled()
+    })
+  }
+
+  it('shows the logged total and no target for a role without target data (TL/EMPLOYEE)', async () => {
+    // The backend omits target_minutes and difference_minutes for these roles (B4). Nothing may be guessed.
+    const withoutTarget = { ...sampleWeekData }
+    delete withoutTarget.target_minutes
+    delete withoutTarget.difference_minutes
+    timesheetApi.getWeeklySummary.mockResolvedValue(withoutTarget)
+
+    await openWeekView()
+
+    await waitFor(() => {
+      expect(screen.getByText('This Week')).toBeDefined()
+      expect(screen.getByText('logged this week')).toBeDefined()
+      expect(screen.getByText('35h 0m')).toBeDefined()
+    })
+    expect(screen.queryByText(/Weekly Target Progress/)).toBeNull()
+    expect(screen.queryByText(/\/ \d+h/)).toBeNull()
+    expect(screen.queryByText(/On Target/)).toBeNull()
+    expect(screen.queryByText(/remaining/)).toBeNull()
+    expect(document.body.textContent).not.toMatch(/40h|NaN|undefined/)
+  })
+
+  it('does not invent a 40-hour target when the weekly summary is missing', async () => {
+    timesheetApi.getWeeklySummary.mockResolvedValue(null)
+
+    await openWeekView()
+
+    await waitFor(() => {
+      expect(screen.getByText('This Week')).toBeDefined()
+    })
+    expect(screen.queryByText(/\/ \d+h/)).toBeNull()
+    expect(document.body.textContent).not.toMatch(/40h|NaN|undefined/)
+  })
+
+  it('derives the on-target label from the actual target instead of a fixed 40 hours', async () => {
+    timesheetApi.getWeeklySummary.mockResolvedValue({
+      ...sampleWeekData,
+      total_minutes: 2160, // 36h
+      target_minutes: 2160, // 36h
+      difference_minutes: 0,
+    })
+
+    await openWeekView()
+
+    await waitFor(() => {
+      expect(screen.getByText('On Target (36h)')).toBeDefined()
+      expect(screen.getByText(/36h 0m Target/)).toBeDefined()
+    })
+    expect(document.body.textContent).not.toMatch(/40h/)
+  })
+
+  it('renders a zero target as zero with no NaN, and no fabricated progress', async () => {
+    timesheetApi.getWeeklySummary.mockResolvedValue({
+      ...sampleWeekData,
+      total_minutes: 0,
+      target_minutes: 0,
+      difference_minutes: 0,
+    })
+
+    await openWeekView()
+
+    await waitFor(() => {
+      expect(screen.getByText(/0h 0m Target/)).toBeDefined()
+      expect(screen.getByText('On Target (0h)')).toBeDefined()
+    })
+    expect(document.body.textContent).not.toMatch(/40h|NaN|undefined/)
+  })
+
   it('renders deliverable project hours distribution breakdown', async () => {
     renderTimesheet()
 

@@ -67,4 +67,42 @@ describe('TimeSheetCard Component (Phase 4 Dashboard Widget)', () => {
     expect(screen.getByText('1 session today')).toBeDefined()
     expect(screen.getByText('5h 0m')).toBeDefined()
   })
+
+  it('shows no weekly target when the backend sent none (TL/EMPLOYEE), and no 40-hour default', () => {
+    render(
+      <BrowserRouter>
+        <TimeSheetCard
+          initialData={{ date: '2026-11-26', total_minutes: 300, segment_count: 1, week: { total_minutes: 1200 } }}
+        />
+      </BrowserRouter>
+    )
+
+    expect(screen.getByText('20h 0m')).toBeDefined()
+    expect(screen.queryByText(/\/ \d+h/)).toBeNull()
+    expect(document.body.textContent).not.toMatch(/40h|NaN|undefined/)
+  })
+
+  it('shows no weekly target when there is no week data at all', () => {
+    render(
+      <BrowserRouter>
+        <TimeSheetCard initialData={{ date: '2026-11-26', total_minutes: 0, segment_count: 0 }} />
+      </BrowserRouter>
+    )
+
+    expect(screen.queryByText(/\/ \d+h/)).toBeNull()
+    expect(document.body.textContent).not.toMatch(/40h|NaN|undefined/)
+  })
+
+  it('renders a zero weekly target as zero, not as the 40-hour default', () => {
+    render(
+      <BrowserRouter>
+        <TimeSheetCard
+          initialData={{ date: '2026-11-26', total_minutes: 0, segment_count: 0, week: { total_minutes: 0, target_minutes: 0 } }}
+        />
+      </BrowserRouter>
+    )
+
+    expect(screen.getByText(/\/ 0h 0m/)).toBeDefined()
+    expect(document.body.textContent).not.toMatch(/40h|NaN|undefined/)
+  })
 })

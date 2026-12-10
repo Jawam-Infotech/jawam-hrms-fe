@@ -2,7 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PayrollCorrectionModal from './PayrollCorrectionModal.jsx'
 
 const payroll = {
@@ -22,7 +22,23 @@ function renderModal(onSubmit = vi.fn(), payrollData = payroll) {
 }
 
 describe('PayrollCorrectionModal record current values', () => {
-  afterEach(cleanup)
+  let localeSpy
+
+  beforeEach(() => {
+    // The component formats the adjustment month with toLocaleDateString(undefined, ...), which follows the machine's
+    // locale. This suite pins the locale to en-US so its expected text ("July 1, 2026") is the same on every machine. The
+    // date is built and formatted in local time, so the expected text does not depend on the timezone either. The
+    // component itself is unchanged.
+    const browserLocaleFormat = Date.prototype.toLocaleDateString
+    localeSpy = vi.spyOn(Date.prototype, 'toLocaleDateString').mockImplementation(function formatInUsEnglish(_locale, options) {
+      return browserLocaleFormat.call(this, 'en-US', options)
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+    localeSpy.mockRestore()
+  })
 
   it('reinitializes adjustment rows when the parent draft changes', () => {
     function DraftHost({ draft }) {
