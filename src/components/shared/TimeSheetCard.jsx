@@ -51,7 +51,9 @@ export default function TimeSheetCard({ initialData = null }) {
 
   const todayLogged = effectiveData ? formatMinutes(effectiveData.total_minutes || 0) : '0h 0m'
   const weekLogged = effectiveData?.week ? formatMinutes(effectiveData.week.total_minutes || 0) : '0h 0m'
-  const weekTarget = effectiveData?.week ? formatMinutes(effectiveData.week.target_minutes || 2400) : '40h 0m'
+  // The weekly target is sent to CEO and HR only (B4). Show it only when the backend sent it; never a 40-hour guess.
+  const weekHasTarget = typeof effectiveData?.week?.target_minutes === 'number'
+  const weekTarget = weekHasTarget ? formatMinutes(effectiveData.week.target_minutes) : null
   const segmentCount = effectiveData?.segment_count || 0
 
   return (
@@ -103,7 +105,8 @@ export default function TimeSheetCard({ initialData = null }) {
           <div>
             <p className="mb-1 text-[12px] font-medium text-[#6b7280]">Weekly Progress</p>
             <p className="text-[14px] font-extrabold text-[#111827]">
-              {weekLogged} <span className="text-xs font-normal text-slate-400">/ {weekTarget}</span>
+              {weekLogged}{' '}
+              {weekHasTarget && <span className="text-xs font-normal text-slate-400">/ {weekTarget}</span>}
             </p>
           </div>
         </div>
