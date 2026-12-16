@@ -3,6 +3,7 @@ import { EMPLOYEE_ENDPOINTS } from './endpoints.js'
 
 async function getEmployees({
   page,
+  page_size,
   role,
   search,
   department,
@@ -12,6 +13,10 @@ async function getEmployees({
 
   if (page) {
     params.page = page
+  }
+
+  if (page_size) {
+    params.page_size = page_size
   }
 
   if (role) {

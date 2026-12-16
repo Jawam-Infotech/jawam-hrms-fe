@@ -27,6 +27,7 @@ function DatePicker({
   onBlur,
   minDate,
   maxDate,
+  todayDate,
   disabledDates = [],
   isDateDisabled,
   disabled = false,
@@ -38,7 +39,7 @@ function DatePicker({
   portal = false,
 }) {
   const inputDate = parseDate(value)
-  const today = new Date()
+  const today = parseDate(todayDate) || new Date()
   const [open, setOpen] = useState(false)
   const [view, setView] = useState('day')
   const [month, setMonth] = useState(inputDate?.getMonth() ?? today.getMonth())

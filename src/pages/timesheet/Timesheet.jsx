@@ -4,69 +4,129 @@ import DatePicker from '../../components/ui/DatePicker.jsx'
 import { UserContext } from '../../context/UserContext.jsx'
 import { Clock, RefreshCw, Trash2, Pencil, AlertCircle, CheckCircle2, Send, Lock } from 'lucide-react'
 import { projectsApi, timesheetApi } from '../../services/api/index.js'
-import { getEmployees } from '../../services/api/employee.api.js'
+import { getEmployeeById, getEmployees } from '../../services/api/employee.api.js'
 import TLApprovalsQueue from '../../components/timesheet/TLApprovalsQueue.jsx'
 import TimesheetCorrectionModal from '../../components/timesheet/TimesheetCorrectionModal.jsx'
 import DiscrepancyFlagsList from '../../components/timesheet/DiscrepancyFlagsList.jsx'
 import TimesheetGovernancePanel from '../../components/timesheet/TimesheetGovernancePanel.jsx'
 import {
   COMPANY_TIMEZONE,
-  combineDateAndTime,
-  calculateMinutesFromTimeStrings,
+  TIMESHEET_ERROR_MESSAGES,
+  addDaysToIsoDate,
   calculateMinutesFromInstants,
+  computeTimelineCardsLayout,
+  doIntervalsOverlap,
+  fetchAllPaginatedMembers,
+  fetchAllPaginatedProjects,
+  fetchEligibleTasksForProject,
+  formatCivilDateHeading,
   formatMinutes,
   formatInstantRange,
+  getCivilDayHeaderDetails,
+  getDateKeyInTimezone,
+  getDefaultTimesheetCategory,
+  getSessionMinutesOnDate,
   getTimePartsInTimezone,
   getTimesheetErrorMessage,
+  getWeekDatesInCivilCalendar,
+  isActiveProjectMember,
+  isTimesheetCategoryAllowedForRole,
+  isValidTimesheetTimezone,
   mapTimesheetApiError,
+  normalizeCategorySessionFields,
+  resolveCompanyTimezoneForDate,
+  resolveTimesheetSessionWindow,
 } from '../../utils/timesheetUtils.js'
 
-function formatDateISO(date) {
-  const d = new Date(date)
-  const year = d.getFullYear()
-  const month = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-function addDays(date, days) {
-  const d = new Date(date)
-  d.setDate(d.getDate() + days)
-  return d
-}
-
-function getWeekDates(centerDate) {
-  if (!centerDate) return []
-  const d = new Date(`${centerDate}T00:00:00`)
-  if (isNaN(d.getTime())) return []
-  const day = d.getDay() // 0 Sun - 6 Sat
-  // Start from Monday (1)
-  const monday = addDays(d, day === 0 ? -6 : 1 - day)
-  return Array.from({ length: 7 }).map((_, i) => formatDateISO(addDays(monday, i)))
-}
-
 function formatHourHeader(hour) {
-  const period = hour >= 12 ? 'PM' : 'AM'
-  const displayHour = hour % 12 || 12
-  return `${displayHour} ${period}`
+  const normalizedHour = ((hour % 24) + 24) % 24
+  const period = normalizedHour >= 12 ? 'PM' : 'AM'
+  const displayHour = normalizedHour % 12 || 12
+  return hour >= 24 ? `${displayHour} ${period} (+1d)` : `${displayHour} ${period}`
 }
 
-function getDayHeaderDetails(dateStr) {
-  try {
-    const date = new Date(`${dateStr}T00:00:00`)
-    if (isNaN(date.getTime())) {
-      return { dayName: 'MON', dayNum: 1 }
+const TIMELINE_START = 0 // 00:00 company-local midnight (no 8 AM/9 AM floor, TS-D-108)
+const TIMELINE_HOURS = 24 // Full 24-hour calendar grid (00:00..24:00)
+
+function getContractEmployeeDisplayName(u) {
+  if (!u || typeof u !== 'object') return ''
+  const fullName =
+    (typeof u.full_name === 'string' && u.full_name.trim()) ||
+    [u.first_name, u.last_name]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean)
+      .join(' ')
+  return (
+    fullName ||
+    (typeof u.name === 'string' && u.name.trim()) ||
+    (typeof u.username === 'string' && u.username.trim()) ||
+    ''
+  )
+}
+
+function extractReportingManagerId(u) {
+  if (!u || typeof u !== 'object') return null
+  const raw =
+    u.reporting_manager_id ??
+    (typeof u.reporting_manager === 'object' ? u.reporting_manager?.id : u.reporting_manager)
+  return raw != null && raw !== '' ? String(raw) : null
+}
+
+function isEligibleCeoReportingTL(tlUser, ceoUser) {
+  if (!tlUser || !ceoUser || ceoUser.id == null) return false
+  // CEO and TL records carry confirmed boolean is_active; do not assume active when missing
+  if (ceoUser.is_active !== true || tlUser.is_active !== true) return false
+  const tlRole = String(tlUser.role || '').trim().toUpperCase()
+  if (tlRole !== 'TL') return false
+  if (String(tlUser.id) === String(ceoUser.id)) return false
+  return extractReportingManagerId(tlUser) === String(ceoUser.id)
+}
+
+async function fetchAllEmployeesForLookup() {
+  if (typeof getEmployees !== 'function') return []
+  const collected = []
+  const seenIds = new Set()
+  const seenNextUrls = new Set()
+  let page = 1
+
+  while (true) {
+    const res = await getEmployees({ page, page_size: 100 })
+    const items = Array.isArray(res) ? res : (res?.results || res?.data || [])
+    let newRecordsCount = 0
+
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue
+      if (item.id != null) {
+        const key = String(item.id)
+        if (seenIds.has(key)) continue
+        seenIds.add(key)
+      }
+      collected.push(item)
+      newRecordsCount += 1
     }
-    const dayName = date.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase()
-    const dayNum = date.getDate()
-    return { dayName, dayNum }
-  } catch {
-    return { dayName: 'MON', dayNum: 1 }
+
+    if (Array.isArray(res) || !res?.next || items.length === 0 || newRecordsCount === 0) {
+      break
+    }
+
+    if (typeof res.next === 'string') {
+      const nextKey = res.next.trim()
+      if (!nextKey || seenNextUrls.has(nextKey)) {
+        break
+      }
+      seenNextUrls.add(nextKey)
+    }
+
+    page += 1
   }
+
+  return collected
 }
 
-const TIMELINE_START = 8 // Timeline starts at 8:00 AM
-const TIMELINE_HOURS = 12 // 8:00 AM to 8:00 PM (12 hours)
+function shouldRefreshApprovalQueueOnError(err) {
+  const status = err?.response?.status
+  return status === 403 || status === 404 || status === 409
+}
 
 export default function Timesheet() {
   const { user } = useContext(UserContext)
@@ -91,10 +151,14 @@ export default function Timesheet() {
     return !isCEO && !isHR
   }, [isCEO, isHR])
 
-  // Server-configured company date (sourced from GET /timesheet/dashboard/employee/ date field, M-04)
+  // Server-configured company date & timezone configuration (M-04, B-9, TS-D-104)
+  const hasCompanySettingsApi = typeof timesheetApi?.getCompanySettings === 'function'
   const [serverToday, setServerToday] = useState('')
   const [selectedDate, setSelectedDate] = useState('')
   const [companyDateError, setCompanyDateError] = useState(null)
+  const [companySettings, setCompanySettings] = useState(null)
+  const [timezoneSchedule, setTimezoneSchedule] = useState([])
+  const [timezoneConfigError, setTimezoneConfigError] = useState(null)
   const [view, setView] = useState('day') // 'day', 'week', 'discrepancies', 'approvals', 'governance'
 
   // Projects & Tasks from API
@@ -102,8 +166,12 @@ export default function Timesheet() {
   const [isLoadingProjects, setIsLoadingProjects] = useState(false)
   const [availableTasks, setAvailableTasks] = useState([])
   const [isLoadingTasks, setIsLoadingTasks] = useState(false)
+  const tasksRequestSeqRef = useRef(0)
 
   // Form State
+  const normalizedUserRole = String(currentUser?.role || '').trim().toUpperCase()
+  const [prevUserRole, setPrevUserRole] = useState(normalizedUserRole)
+  const [entryCategory, setEntryCategory] = useState(() => getDefaultTimesheetCategory(normalizedUserRole))
   const [selectedProjectId, setSelectedProjectId] = useState('')
   const [selectedTaskId, setSelectedTaskId] = useState('')
   const [startTime, setStartTime] = useState('')
@@ -117,19 +185,23 @@ export default function Timesheet() {
     segments: [],
     budget: null,
   })
+  const [allSessions, setAllSessions] = useState([])
   const [isLoadingDay, setIsLoadingDay] = useState(false)
   const [dayError, setDayError] = useState(null)
 
   // Own Submission Status for selectedDate (GET /timesheet/submissions/?date=)
+  const [dateSubmissions, setDateSubmissions] = useState([])
   const [currentSubmission, setCurrentSubmission] = useState(null)
   const [dateCorrections, setDateCorrections] = useState([])
   const [currentCorrection, setCurrentCorrection] = useState(null)
   const [isSubmittingDay, setIsSubmittingDay] = useState(false)
+  const isSubmittingDayRef = useRef(false)
   const [isWithdrawingCorrection, setIsWithdrawingCorrection] = useState(false)
   const [submissionFeedback, setSubmissionFeedback] = useState(null)
 
-  // Track latest fetchDayData request to prevent stale date responses from overwriting newer state (L-01)
+  // Track latest fetchDayData & fetchWeekData requests to prevent stale date responses from overwriting newer state
   const dayRequestSeqRef = useRef(0)
+  const weekRequestSeqRef = useRef(0)
 
   const hasPendingCorrection = useMemo(() => {
     return currentCorrection && currentCorrection.status === 'PENDING'
@@ -148,6 +220,7 @@ export default function Timesheet() {
   // Weekly Summary State (from API GET /timesheet/week/)
   const [weeklyData, setWeeklyData] = useState(null)
   const [isLoadingWeek, setIsLoadingWeek] = useState(false)
+  const [weekError, setWeekError] = useState(null)
 
   // TL Approvals Queue & Reconciliations State
   const [approvalQueue, setApprovalQueue] = useState([])
@@ -157,6 +230,8 @@ export default function Timesheet() {
   const [isLoadingQueue, setIsLoadingQueue] = useState(false)
   const [queueError, setQueueError] = useState(null)
   const [isDecidingSubmission, setIsDecidingSubmission] = useState(false)
+  const isDecidingRef = useRef(false)
+  const queueRequestSeqRef = useRef(0)
   const [decisionError, setDecisionError] = useState(null)
 
   const canAccessApprovals = isTL || isCEO || isDesigneeReviewer
@@ -165,43 +240,114 @@ export default function Timesheet() {
   const [isSavingSession, setIsSavingSession] = useState(false)
   const [editingSessionId, setEditingSessionId] = useState(null)
   const [editingTaskName, setEditingTaskName] = useState('')
+  const [editingOriginalMeta, setEditingOriginalMeta] = useState(null)
   const [formError, setFormError] = useState(null)
   const [formSuccess, setFormSuccess] = useState(null)
   const [deletingSessionId, setDeletingSessionId] = useState(null)
   const [isCorrectionModalOpen, setIsCorrectionModalOpen] = useState(false)
 
+  if (normalizedUserRole !== prevUserRole) {
+    setPrevUserRole(normalizedUserRole)
+    setEntryCategory(getDefaultTimesheetCategory(normalizedUserRole))
+    setSelectedProjectId('')
+    setSelectedTaskId('')
+    setAvailableTasks([])
+    setEditingSessionId(null)
+    setEditingTaskName('')
+    setEditingOriginalMeta(null)
+  }
+
   const [companyDateTick, setCompanyDateTick] = useState(0)
 
-  // 1. Fetch company-local today from GET /timesheet/dashboard/employee/ (M-04)
+  // 1. Fetch company-local today + company settings + B-9 timezone schedule (HR/CEO)
   const loadCompanyDate = useCallback(() => {
     setCompanyDateError(null)
+    setTimezoneConfigError(null)
     setCompanyDateTick((t) => t + 1)
   }, [])
 
   useEffect(() => {
     let isMounted = true
-    timesheetApi
-      .getEmployeeDashboard()
-      .then((data) => {
-        if (!isMounted) return
-        if (data?.date) {
-          setServerToday(data.date)
-          setSelectedDate((prev) => prev || data.date)
+    const settingsPromise = hasCompanySettingsApi
+      ? timesheetApi
+          .getCompanySettings()
+          .then((settingsData) => ({ ok: true, data: settingsData }))
+          .catch((err) => ({ ok: false, error: err }))
+      : Promise.resolve({ ok: true, data: null })
+
+    const schedulePromise =
+      (isHR || isCEO) && typeof timesheetApi?.getTimezoneSchedule === 'function'
+        ? timesheetApi.getTimezoneSchedule().catch(() => [])
+        : Promise.resolve([])
+
+    Promise.all([
+      timesheetApi
+        .getEmployeeDashboard()
+        .then((data) => ({ ok: true, data }))
+        .catch((err) => ({ ok: false, error: err })),
+      settingsPromise,
+      schedulePromise,
+    ]).then(([dashRes, settingsRes, scheduleRes]) => {
+      if (!isMounted) return
+
+      if (dashRes.ok && dashRes.data?.date) {
+        setServerToday(dashRes.data.date)
+        setSelectedDate((prev) => prev || dashRes.data.date)
+      } else if (!dashRes.ok) {
+        console.warn('Could not fetch company date from employee dashboard:', dashRes.error)
+        setCompanyDateError(getTimesheetErrorMessage(dashRes.error, 'Could not load company date from server.'))
+      } else {
+        setCompanyDateError('Company date was missing in dashboard response.')
+      }
+
+      if (hasCompanySettingsApi) {
+        if (!settingsRes.ok) {
+          setCompanySettings(null)
+          setTimezoneConfigError(
+            getTimesheetErrorMessage(
+              settingsRes.error,
+              'Could not load company timezone settings. Please refresh.'
+            )
+          )
+        } else if (!isValidTimesheetTimezone(settingsRes.data?.company_timezone)) {
+          setCompanySettings(settingsRes.data || null)
+          setTimezoneConfigError(
+            'Company timezone configuration is missing or invalid. Please contact CEO or retry.'
+          )
         } else {
-          setCompanyDateError('Company date was missing in dashboard response.')
+          setCompanySettings(settingsRes.data)
+          setTimezoneConfigError(null)
         }
-      })
-      .catch((err) => {
-        if (!isMounted) return
-        console.warn('Could not fetch company date from employee dashboard:', err)
-        setCompanyDateError(getTimesheetErrorMessage(err, 'Could not load company date from server.'))
-      })
+      }
+
+      setTimezoneSchedule(Array.isArray(scheduleRes) ? scheduleRes : [])
+    })
+
     return () => {
       isMounted = false
     }
-  }, [companyDateTick])
+  }, [companyDateTick, hasCompanySettingsApi, isHR, isCEO])
 
-  // 2. Fetch Projects where user is an active member (TS-D-54, frontend-handoff.md:157)
+  const resolveTimezoneForDate = useCallback(
+    (dateStr) => {
+      return resolveCompanyTimezoneForDate(dateStr, {
+        companySettings,
+        timezoneSchedule,
+        defaultTimezone: hasCompanySettingsApi ? null : COMPANY_TIMEZONE,
+      })
+    },
+    [companySettings, timezoneSchedule, hasCompanySettingsApi]
+  )
+
+  const effectiveSelectedTimezone = useMemo(() => {
+    const resolved = resolveTimezoneForDate(selectedDate)
+    if (resolved) return resolved
+    const firstSegTz = dayViewData?.segments?.find((s) => isValidTimesheetTimezone(s?.timezone_name))?.timezone_name
+    if (firstSegTz) return firstSegTz.trim()
+    return hasCompanySettingsApi ? null : COMPANY_TIMEZONE
+  }, [resolveTimezoneForDate, selectedDate, dayViewData?.segments, hasCompanySettingsApi])
+
+  // 2. Fetch paginated Projects where user is an active member (TS-D-54, P1-B; same membership check for HR PROJECT logging per Contract §2)
   const loadProjects = useCallback(async () => {
     if (isCEO) {
       setUserProjects([])
@@ -209,19 +355,10 @@ export default function Timesheet() {
     }
     setIsLoadingProjects(true)
     try {
-      const res = await projectsApi.getProjects()
-      const list = res?.data?.results || res?.results || (Array.isArray(res) ? res : [])
-      const curId = currentUser?.id ? String(currentUser.id) : ''
-      const curName = (currentUser?.name || '').trim().toLowerCase()
-
+      const list = await fetchAllPaginatedProjects(projectsApi)
       const candidateProjects = list.filter((p) => p.status !== 'ARCHIVED' && p.status !== 'CANCELLED')
 
-      if (isHR) {
-        setUserProjects(candidateProjects)
-        return
-      }
-
-      // Check active membership (TS-D-54, L-05: ID-first matching, skip redundant member fetches)
+      // Check active membership uniformly across EMPLOYEE, TL, and HR (TS-D-54, P1-B)
       const memberChecks = await Promise.all(
         candidateProjects.map(async (p) => {
           if (typeof p.is_member === 'boolean') {
@@ -230,85 +367,86 @@ export default function Timesheet() {
           let members = p.members
           if (!Array.isArray(members) && projectsApi.getMembers) {
             try {
-              const mRes = await projectsApi.getMembers(p.id)
-              members = mRes?.data?.results || mRes?.results || (Array.isArray(mRes) ? mRes : [])
+              members = await fetchAllPaginatedMembers(projectsApi, p.id)
             } catch {
               members = []
             }
           }
-          const membersList = Array.isArray(members) ? members : []
-          return membersList.some((m) => {
-            const mId = String(m.id ?? m.user_id ?? m.employee_id ?? '')
-            if (curId && mId) {
-              return mId === curId
-            }
-            if (!curId && curName) {
-              const mName = (m.name || m.user_name || '').trim().toLowerCase()
-              return mName === curName
-            }
-            return false
-          })
+          return isActiveProjectMember(p, currentUser, members)
         })
       )
 
       const memberProjects = candidateProjects.filter((_, idx) => memberChecks[idx])
       setUserProjects(memberProjects)
+      setSelectedProjectId((prevProj) => {
+        if (!prevProj) return ''
+        if (memberProjects.some((p) => String(p.id) === String(prevProj))) return prevProj
+        const isPreservedEdit =
+          Boolean(editingOriginalMeta) &&
+          editingOriginalMeta.category === 'PROJECT' &&
+          String(editingOriginalMeta.projectId) === String(prevProj)
+        return isPreservedEdit ? prevProj : ''
+      })
     } catch (err) {
       console.error('Failed to load projects for timesheet', err)
       setUserProjects([])
     } finally {
       setIsLoadingProjects(false)
     }
-  }, [currentUser, isCEO, isHR])
+  }, [currentUser, isCEO, editingOriginalMeta])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void loadProjects()
   }, [loadProjects])
 
-  // 3. Fetch Tasks for selected project (TODO, IN_PROGRESS, BLOCKED only) (TS-D-96)
+  // 3. Fetch paginated Tasks by eligible status (TODO, IN_PROGRESS, BLOCKED) (TS-D-96, P1-B)
   useEffect(() => {
-    if (!selectedProjectId) {
-      return
+    const reqId = ++tasksRequestSeqRef.current
+    if (isCEO || entryCategory !== 'PROJECT' || !selectedProjectId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setAvailableTasks([])
+      setSelectedTaskId('')
+      setIsLoadingTasks(false)
+      return undefined
     }
 
     let isMounted = true
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsLoadingTasks(true)
-    projectsApi
-      .getTasks(selectedProjectId)
-      .then((res) => {
-        if (!isMounted) return
-        const list = res?.data?.results || res?.results || (Array.isArray(res) ? res : [])
-        const curId = currentUser?.id ? String(currentUser.id) : ''
-        const curName = (currentUser?.name || '').trim().toLowerCase()
-        const eligibleStatuses = ['TODO', 'IN_PROGRESS', 'BLOCKED']
-
-        const myTasks = list.filter((t) => {
-          const status = String(t.status || '').toUpperCase()
-          if (!eligibleStatuses.includes(status)) return false
-          if (isHR || isCEO) return true
-          const tAssigneeId = String(t.assignee_id || t.assigneeId || '')
-          const tAssigneeName = (t.assignee_name || t.assignee || '').trim().toLowerCase()
-          return (curId && tAssigneeId === curId) || (curName && tAssigneeName === curName)
-        })
+    fetchEligibleTasksForProject(projectsApi, selectedProjectId, currentUser)
+      .then((myTasks) => {
+        if (!isMounted || reqId !== tasksRequestSeqRef.current) return
         setAvailableTasks(myTasks)
+        setSelectedTaskId((prevTaskId) => {
+          if (!prevTaskId) return ''
+          if (myTasks.some((t) => String(t.id) === String(prevTaskId))) {
+            return prevTaskId
+          }
+          const isPreservedHistoricalTask =
+            Boolean(editingOriginalMeta) &&
+            editingOriginalMeta.category === 'PROJECT' &&
+            String(editingOriginalMeta.projectId) === String(selectedProjectId) &&
+            String(editingOriginalMeta.taskId) === String(prevTaskId)
+          return isPreservedHistoricalTask ? prevTaskId : ''
+        })
       })
       .catch((err) => {
-        if (!isMounted) return
+        if (!isMounted || reqId !== tasksRequestSeqRef.current) return
         console.error('Failed to load project tasks', err)
         setAvailableTasks([])
       })
       .finally(() => {
-        if (isMounted) setIsLoadingTasks(false)
+        if (isMounted && reqId === tasksRequestSeqRef.current) {
+          setIsLoadingTasks(false)
+        }
       })
 
     return () => {
       isMounted = false
     }
-  }, [selectedProjectId, currentUser, isHR, isCEO])
+  }, [selectedProjectId, entryCategory, currentUser, isCEO, editingOriginalMeta])
 
-  // 4. Fetch Day View segments & budget for selected date (L-01 race-safe, M-05 local_date + full history)
+  // 4. Fetch Day View segments, submissions, corrections & full sessions for selected date
   const fetchDayData = useCallback(async (dateStr, preserveFeedback = false) => {
     const reqSeq = ++dayRequestSeqRef.current
     setIsLoadingDay(true)
@@ -317,7 +455,7 @@ export default function Timesheet() {
       setSubmissionFeedback(null)
     }
     try {
-      const [data, subs, corrs] = await Promise.all([
+      const [data, subs, corrs, sessionsRes] = await Promise.all([
         timesheetApi.getDayView(dateStr),
         timesheetApi.getOwnSubmissions(dateStr).catch((err) => {
           console.warn('Could not load own submissions for date', err)
@@ -329,12 +467,18 @@ export default function Timesheet() {
               return []
             })
           : Promise.resolve([]),
+        typeof timesheetApi?.getSessions === 'function'
+          ? timesheetApi.getSessions().catch(() => [])
+          : Promise.resolve([]),
       ])
 
       if (reqSeq !== dayRequestSeqRef.current) return
 
       setDayViewData(data || { date: dateStr, total_minutes: 0, segments: [], budget: null })
+      const sessList = Array.isArray(sessionsRes) ? sessionsRes : (sessionsRes?.results || [])
+      setAllSessions(sessList)
       const subList = Array.isArray(subs) ? subs : (subs?.results || [])
+      setDateSubmissions(subList)
       const latestSub = subList.length > 0 ? subList[subList.length - 1] : null
       setCurrentSubmission(latestSub)
 
@@ -367,6 +511,8 @@ export default function Timesheet() {
       setDayError(mapped.message)
       setDayViewData({ date: dateStr, total_minutes: 0, segments: [], budget: null })
       setCurrentSubmission(null)
+      setDateSubmissions([])
+      setAllSessions([])
       setDateCorrections([])
       setCurrentCorrection(null)
     } finally {
@@ -376,52 +522,164 @@ export default function Timesheet() {
     }
   }, [canSubmitTimesheet, currentUser, isTL])
 
-  // 5. Fetch Weekly Summary for selected date
+  // 5. Fetch Weekly Summary for selected date (with request sequence guard + error visibility)
   const fetchWeekData = useCallback(async (dateStr) => {
+    const reqSeq = ++weekRequestSeqRef.current
     setIsLoadingWeek(true)
+    setWeekError(null)
     try {
       const data = await timesheetApi.getWeeklySummary(dateStr)
+      if (reqSeq !== weekRequestSeqRef.current) return
       setWeeklyData(data)
     } catch (err) {
+      if (reqSeq !== weekRequestSeqRef.current) return
       console.warn('Could not load weekly summary', err)
       setWeeklyData(null)
+      setWeekError(getTimesheetErrorMessage(err, 'Failed to load weekly summary.'))
     } finally {
-      setIsLoadingWeek(false)
+      if (reqSeq === weekRequestSeqRef.current) {
+        setIsLoadingWeek(false)
+      }
     }
   }, [])
 
   // 6. Fetch Approvals Queue for TL, CEO & confirmed non-TL designee reviewers
   const loadApprovalQueue = useCallback(async () => {
     if (!canAccessApprovals) return
+    const reqSeq = ++queueRequestSeqRef.current
     setIsLoadingQueue(true)
     setQueueError(null)
     try {
-      const [submissionsRes, correctionsRes, reconciliationsRes, usersRes] = await Promise.all([
+      let correctionsErr = null
+      const [submissionsRes, correctionsRes, reconciliationsRes, usersList] = await Promise.all([
         isTL || isCEO
           ? timesheetApi.getApprovalQueue()
           : (typeof timesheetApi.getApprovalQueue === 'function'
               ? timesheetApi.getApprovalQueue().catch(() => [])
               : Promise.resolve([])),
         (isTL || isCEO) && typeof timesheetApi.getCorrections === 'function'
-          ? timesheetApi.getCorrections({ status: 'PENDING', direct_reports_only: true }).catch((err) => {
+          ? timesheetApi.getCorrections({ status: 'PENDING' }).catch((err) => {
               console.warn('Failed to load corrections queue:', err)
-              return []
+              correctionsErr = err
+              return null
             })
           : Promise.resolve([]),
-        (isTL || isDesigneeReviewer) && typeof timesheetApi.getReconciliations === 'function'
+        (isTL || isDesigneeReviewer) && !isCEO && typeof timesheetApi.getReconciliations === 'function'
           ? timesheetApi.getReconciliations().catch((err) => {
               console.warn('Failed to load reconciliations queue:', err)
               return []
             })
           : Promise.resolve([]),
-        (isTL || isDesigneeReviewer) && typeof getEmployees === 'function'
-          ? getEmployees().catch(() => [])
+        (isTL || isCEO || isDesigneeReviewer)
+          ? fetchAllEmployeesForLookup().catch(() => [])
           : Promise.resolve([]),
       ])
+
+      if (reqSeq !== queueRequestSeqRef.current) return
+
       const subs = Array.isArray(submissionsRes) ? submissionsRes : (submissionsRes?.results || [])
-      const rawCorrs = Array.isArray(correctionsRes) ? correctionsRes : (correctionsRes?.results || [])
-      const pendingCorrs = rawCorrs
-        .filter((c) => String(c.status || '').toUpperCase() === 'PENDING')
+      const rawCorrs = Array.isArray(correctionsRes)
+        ? correctionsRes
+        : (correctionsRes?.results || [])
+
+      const usersById = {}
+      const namesMap = {}
+      usersList.forEach((u) => {
+        if (u?.id != null) {
+          const key = String(u.id)
+          usersById[key] = u
+          const display = getContractEmployeeDisplayName(u)
+          if (display) {
+            namesMap[key] = display
+          }
+        }
+      })
+
+      let visibleSubs = subs
+      let rawPendingCorrs = rawCorrs.filter(
+        (c) => String(c.status || '').toUpperCase() === 'PENDING'
+      )
+
+      if (isCEO) {
+        let ceoApiRecord = currentUser?.id != null ? usersById[String(currentUser.id)] : null
+        if (!ceoApiRecord && currentUser?.id != null && typeof getEmployeeById === 'function') {
+          const fetchedCeo = await getEmployeeById(currentUser.id).catch(() => null)
+          if (reqSeq !== queueRequestSeqRef.current) return
+          if (
+            fetchedCeo &&
+            typeof fetchedCeo === 'object' &&
+            fetchedCeo.id != null &&
+            String(fetchedCeo.id) === String(currentUser.id)
+          ) {
+            const key = String(fetchedCeo.id)
+            usersById[key] = fetchedCeo
+            const display = getContractEmployeeDisplayName(fetchedCeo)
+            if (display) {
+              namesMap[key] = display
+            }
+            ceoApiRecord = fetchedCeo
+          }
+        }
+
+        const ceoRole = String(ceoApiRecord?.role || '').trim().toUpperCase()
+        const isCeoVerifiedActive = Boolean(
+          ceoApiRecord &&
+            String(ceoApiRecord.id) === String(currentUser?.id) &&
+            ceoRole === 'CEO' &&
+            ceoApiRecord.is_active === true &&
+            currentUser?.is_active !== false
+        )
+
+        if (!isCeoVerifiedActive) {
+          visibleSubs = []
+          rawPendingCorrs = []
+        } else {
+          const missingIds = [
+            ...new Set(
+              rawPendingCorrs
+                .map((c) => c.employee_id ?? (c.employee && typeof c.employee === 'object' ? c.employee.id : null))
+                .filter((id) => id != null && !usersById[String(id)])
+            ),
+          ]
+          if (missingIds.length > 0 && typeof getEmployeeById === 'function') {
+            const fetchedUsers = await Promise.all(
+              missingIds.map((id) => getEmployeeById(id).catch(() => null))
+            )
+            if (reqSeq !== queueRequestSeqRef.current) return
+            fetchedUsers.forEach((u) => {
+              if (u && typeof u === 'object' && u.id != null) {
+                const key = String(u.id)
+                usersById[key] = u
+                const display = getContractEmployeeDisplayName(u)
+                if (display) {
+                  namesMap[key] = display
+                }
+              }
+            })
+          }
+
+          rawPendingCorrs = rawPendingCorrs.filter((c) => {
+            const embeddedEmp = c.employee && typeof c.employee === 'object' ? c.employee : null
+            const resolvedEmpId = c.employee_id ?? embeddedEmp?.id
+            const apiEmp = resolvedEmpId != null ? usersById[String(resolvedEmpId)] : null
+            const empRecord =
+              apiEmp && embeddedEmp
+                ? { ...embeddedEmp, ...apiEmp }
+                : (apiEmp || embeddedEmp)
+            return isEligibleCeoReportingTL(empRecord, ceoApiRecord)
+          })
+        }
+      }
+
+      const pendingCorrs = rawPendingCorrs
+        .filter((c) => {
+          if (isCEO) return true
+          const empId = c.employee_id ?? (c.employee && typeof c.employee === 'object' ? c.employee.id : null)
+          if (currentUser?.id != null && empId != null && String(empId) === String(currentUser.id)) {
+            return false
+          }
+          return true
+        })
         .map((c) => ({
           ...c,
           isCorrection: true,
@@ -430,33 +688,34 @@ export default function Timesheet() {
         }))
 
       const rawRecs = Array.isArray(reconciliationsRes) ? reconciliationsRes : (reconciliationsRes?.results || [])
-      const pendingRecs = rawRecs.filter((r) => {
-        if (String(r.status || '').toUpperCase() !== 'PENDING') return false
-        if (currentUser?.id != null && r.employee_id != null) {
-          return String(r.employee_id) !== String(currentUser.id)
-        }
-        return isTL
-      })
+      const pendingRecs = isCEO
+        ? []
+        : rawRecs.filter((r) => {
+            if (String(r.status || '').toUpperCase() !== 'PENDING') return false
+            if (currentUser?.id != null && r.employee_id != null) {
+              return String(r.employee_id) !== String(currentUser.id)
+            }
+            return isTL
+          })
 
-      const usersList = Array.isArray(usersRes) ? usersRes : (usersRes?.results || usersRes?.data || [])
-      const namesMap = {}
-      usersList.forEach((u) => {
-        if (u?.id != null) {
-          namesMap[String(u.id)] = u.name || u.full_name || u.username || `Employee #${u.id}`
-        }
-      })
-
-      setApprovalQueue([...subs, ...pendingCorrs])
+      setApprovalQueue([...visibleSubs, ...pendingCorrs])
       setPendingReconciliations(pendingRecs)
       setUserNamesById(namesMap)
+      if (correctionsErr) {
+        const corrMapped = mapTimesheetApiError(correctionsErr, 'Failed to load pending corrections queue')
+        setQueueError(corrMapped.message)
+      }
     } catch (err) {
+      if (reqSeq !== queueRequestSeqRef.current) return
       console.warn('Failed to load approval queue:', err)
       const mapped = mapTimesheetApiError(err, 'Failed to load approvals queue')
       setQueueError(mapped.message)
       setApprovalQueue([])
       setPendingReconciliations([])
     } finally {
-      setIsLoadingQueue(false)
+      if (reqSeq === queueRequestSeqRef.current) {
+        setIsLoadingQueue(false)
+      }
     }
   }, [canAccessApprovals, isTL, isCEO, isDesigneeReviewer, currentUser])
 
@@ -510,12 +769,23 @@ export default function Timesheet() {
     }
   }, [isTL, isCEO, isHR, currentUser])
 
-  // Duration in minutes calculated live from start and end times
-  const liveDurationMinutes = useMemo(() => {
-    return calculateMinutesFromTimeStrings(startTime, endTime)
-  }, [startTime, endTime])
+  // Overnight-aware & DST-aware session window resolved in company timezone (P0-A, P0-C, TS-D-89, TS-D-106)
+  const sessionWindow = useMemo(() => {
+    if (!selectedDate || !startTime || !endTime) {
+      return { valid: false, error: null, durationMinutes: 0 }
+    }
+    return resolveTimesheetSessionWindow({
+      dateStr: selectedDate,
+      startTime,
+      endTime,
+      resolveTimezoneForDate,
+    })
+  }, [selectedDate, startTime, endTime, resolveTimezoneForDate])
+
+  const liveDurationMinutes = sessionWindow.valid ? sessionWindow.durationMinutes : 0
 
   const handleResetForm = (clearSuccess = true) => {
+    setEntryCategory(getDefaultTimesheetCategory(currentUser?.role))
     setStartTime('')
     setEndTime('')
     setSelectedProjectId('')
@@ -524,6 +794,7 @@ export default function Timesheet() {
     setFormDescription('')
     setEditingSessionId(null)
     setEditingTaskName('')
+    setEditingOriginalMeta(null)
     setFormError(null)
     if (clearSuccess) {
       setFormSuccess(null)
@@ -539,21 +810,52 @@ export default function Timesheet() {
     setFormError(null)
     setFormSuccess(null)
 
-    const startParts = getTimePartsInTimezone(card.startIso || card.start_at || card.start_instant, card.timezone_name)
-    const endParts = getTimePartsInTimezone(card.endIso || card.end_at || card.end_instant, card.timezone_name)
+    const fallbackZone = card.timezone_name || effectiveSelectedTimezone || COMPANY_TIMEZONE
+    const fullSession = allSessions.find((s) => String(s?.id) === String(sessId))
+    const useFullOvernight =
+      fullSession &&
+      fullSession.start_at &&
+      fullSession.end_at &&
+      getDateKeyInTimezone(fullSession.start_at, resolveTimezoneForDate(selectedDate) || fallbackZone) ===
+        selectedDate
 
-    const rawProjId = card.project_id ?? card.project?.id ?? (typeof card.project === 'number' ? card.project : null)
-    const rawTaskId = card.task_id ?? card.task?.id ?? (typeof card.task === 'number' ? card.task : null)
+    const startIso = useFullOvernight ? fullSession.start_at : (card.startIso || card.start_at || card.start_instant)
+    const endIso = useFullOvernight ? fullSession.end_at : (card.endIso || card.end_at || card.end_instant)
+    const startZone = resolveTimezoneForDate(selectedDate) || fallbackZone
+    const endDateKey = getDateKeyInTimezone(endIso, startZone) || selectedDate
+    const endZone = resolveTimezoneForDate(endDateKey) || startZone
+
+    const startParts = getTimePartsInTimezone(startIso, startZone)
+    const endParts = getTimePartsInTimezone(endIso, endZone)
+
+    const rawCategory = String(card.category || 'PROJECT').trim().toUpperCase()
+    const editCategory = isTimesheetCategoryAllowedForRole(currentUser?.role, rawCategory)
+      ? rawCategory
+      : getDefaultTimesheetCategory(currentUser?.role)
+
+    const rawProjId =
+      editCategory === 'PROJECT'
+        ? (card.project_id ?? card.project?.id ?? (typeof card.project === 'number' ? card.project : null))
+        : null
+    const rawTaskId =
+      editCategory === 'PROJECT'
+        ? (card.task_id ?? card.task?.id ?? (typeof card.task === 'number' ? card.task : null))
+        : null
+
+    const projStr = rawProjId != null ? String(rawProjId) : ''
+    const taskStr = rawTaskId != null ? String(rawTaskId) : ''
 
     setEditingSessionId(sessId)
-    setSelectedProjectId(rawProjId != null ? String(rawProjId) : '')
-    setSelectedTaskId(rawTaskId != null ? String(rawTaskId) : '')
-    setEditingTaskName(card.task_name || card.task?.title || card.task?.name || '')
+    setEntryCategory(editCategory)
+    setSelectedProjectId(projStr)
+    setSelectedTaskId(taskStr)
+    setEditingTaskName(editCategory === 'PROJECT' ? (card.task_name || card.task?.title || card.task?.name || '') : '')
+    setEditingOriginalMeta({ category: editCategory, projectId: projStr, taskId: taskStr })
     setStartTime(startParts?.hhmm || '')
     setEndTime(endParts?.hhmm || '')
     setFormDescription(card.description || card.notes || card.summary || '')
 
-    if ((card.category || 'PROJECT') === 'PROJECT' && rawProjId == null) {
+    if (editCategory === 'PROJECT' && rawProjId == null) {
       setFormError('Original project details were unavailable on this session; please select the project and task before saving.')
     }
   }
@@ -574,51 +876,133 @@ export default function Timesheet() {
       setFormError('Company date is unavailable from server. Please refresh before logging time.')
       return
     }
-    if (selectedDate > serverToday) {
-      setFormError('Cannot log time in advance (future dates prohibited).')
+    if (timezoneConfigError || !resolveTimezoneForDate(selectedDate)) {
+      setFormError(
+        timezoneConfigError ||
+          'Company timezone configuration is unavailable or invalid. Please refresh settings.'
+      )
       return
     }
-
     if (!startTime || !endTime) {
       setFormError('Both Start Time and End Time are required.')
       return
     }
-
-    if (liveDurationMinutes <= 0) {
-      setFormError('End time must be after start time.')
+    if (!sessionWindow.valid) {
+      setFormError(sessionWindow.error || 'End time must be after start time.')
+      return
+    }
+    if (selectedDate > serverToday || (sessionWindow.day2Minutes > 0 && sessionWindow.endDate > serverToday)) {
+      setFormError('Cannot log time in advance (future dates prohibited).')
       return
     }
 
-    // Category determination
-    let category = 'PROJECT'
-    let projId = selectedProjectId ? Number(selectedProjectId) : null
-    let taskId = selectedTaskId ? Number(selectedTaskId) : null
+    // Check overlap on actual captured instants (TS-D-107, TS-D-108) without shifting timestamps
+    const comparisonIntervals = []
+    const seenSessionKeys = new Set()
+    for (const s of allSessions) {
+      if (!s || (editingSessionId != null && String(s.id) === String(editingSessionId))) continue
+      if (s.start_at && s.end_at) {
+        if (s.id != null) seenSessionKeys.add(String(s.id))
+        comparisonIntervals.push({ startIso: s.start_at, endIso: s.end_at })
+      }
+    }
+    for (const seg of dayViewData?.segments || []) {
+      const segSessId = seg?.session_id ?? seg?.id
+      if (editingSessionId != null && String(segSessId) === String(editingSessionId)) continue
+      if (segSessId != null && seenSessionKeys.has(String(segSessId))) continue
+      const sIso = seg?.start_at || seg?.start_instant
+      const eIso = seg?.end_at || seg?.end_instant
+      if (sIso && eIso) {
+        comparisonIntervals.push({ startIso: sIso, endIso: eIso })
+      }
+    }
 
-    if (isCEO) {
-      category = 'EXECUTIVE_GOVERNANCE'
-      projId = null
-      taskId = null
-    } else if (isHR && !selectedProjectId) {
-      category = 'HR_VIRTUAL'
-      projId = null
-      taskId = null
-    } else {
+    const hasOverlap = comparisonIntervals.some(({ startIso, endIso }) =>
+      doIntervalsOverlap(sessionWindow.startAt, sessionWindow.endAt, startIso, endIso)
+    )
+    if (hasOverlap) {
+      setFormError(TIMESHEET_ERROR_MESSAGES.overlap)
+      return
+    }
+
+    // Per-company-date 24h cap validation after overnight split (TS-D-51, TS-D-89, D-14)
+    for (const [dateKey, addedMinutes] of Object.entries(sessionWindow.segmentsByDate)) {
+      if (!addedMinutes || addedMinutes <= 0) continue
+      let existingMinutesOnDate = 0
+      if (allSessions.length > 0) {
+        existingMinutesOnDate = allSessions.reduce((acc, s) => {
+          if (!s || (editingSessionId != null && String(s.id) === String(editingSessionId))) return acc
+          return acc + getSessionMinutesOnDate(s.start_at, s.end_at, dateKey, resolveTimezoneForDate)
+        }, 0)
+      } else if (dateKey === selectedDate) {
+        existingMinutesOnDate = (dayViewData?.segments || []).reduce((acc, seg) => {
+          const segSessId = seg?.session_id ?? seg?.id
+          if (editingSessionId != null && String(segSessId) === String(editingSessionId)) return acc
+          const mins =
+            seg?.duration_minutes ??
+            calculateMinutesFromInstants(seg?.start_at || seg?.start_instant, seg?.end_at || seg?.end_instant)
+          return acc + (Number(mins) || 0)
+        }, 0)
+      }
+
+      if (existingMinutesOnDate + addedMinutes > 1440) {
+        setFormError(TIMESHEET_ERROR_MESSAGES.daily_cap)
+        return
+      }
+    }
+
+    // Explicit category & role-permission validation (no broad isPrivileged bypass; Contract §2, TS-D-54, TS-D-55, D-03)
+    const resolvedCategory = isCEO ? 'EXECUTIVE_GOVERNANCE' : entryCategory
+    if (!isTimesheetCategoryAllowedForRole(currentUser?.role, resolvedCategory)) {
+      setFormError('Selected session category is not permitted for your role.')
+      return
+    }
+
+    if (resolvedCategory === 'PROJECT') {
       if (!selectedProjectId) {
         setFormError('Please select a project.')
+        return
+      }
+      const isPreservedEditProject = Boolean(
+        editingSessionId &&
+          editingOriginalMeta?.category === 'PROJECT' &&
+          String(editingOriginalMeta.projectId) === String(selectedProjectId)
+      )
+      const isProjectEligible =
+        isPreservedEditProject || userProjects.some((p) => String(p.id) === String(selectedProjectId))
+      if (!isProjectEligible) {
+        setSelectedProjectId('')
+        setSelectedTaskId('')
+        setAvailableTasks([])
+        setFormError(TIMESHEET_ERROR_MESSAGES.not_an_active_member)
         return
       }
       if (!selectedTaskId) {
         setFormError('Please select an assigned task.')
         return
       }
+      const isPreservedEditTask = Boolean(
+        isPreservedEditProject && String(editingOriginalMeta.taskId) === String(selectedTaskId)
+      )
+      const isTaskEligible =
+        isPreservedEditTask || availableTasks.some((t) => String(t.id) === String(selectedTaskId))
+      if (!isTaskEligible) {
+        setSelectedTaskId('')
+        setFormError('Please select an eligible task assigned to you.')
+        return
+      }
     }
 
+    const normalizedCategoryFields = normalizeCategorySessionFields(
+      resolvedCategory,
+      selectedProjectId,
+      selectedTaskId
+    )
+
     const payload = {
-      category,
-      project_id: projId,
-      task_id: taskId,
-      start_at: combineDateAndTime(selectedDate, startTime),
-      end_at: combineDateAndTime(selectedDate, endTime),
+      ...normalizedCategoryFields,
+      start_at: sessionWindow.startAt,
+      end_at: sessionWindow.endAt,
       description: formDescription.trim(),
     }
 
@@ -653,7 +1037,7 @@ export default function Timesheet() {
       await fetchDayData(selectedDate)
     } catch (err) {
       const mapped = mapTimesheetApiError(err, 'Failed to delete session.')
-      alert(mapped.message)
+      setSubmissionFeedback({ type: 'error', message: mapped.message })
     } finally {
       setDeletingSessionId(null)
     }
@@ -661,7 +1045,7 @@ export default function Timesheet() {
 
   // 8. Submit Day's Timesheet (POST /timesheet/submissions/)
   const handleSubmitDay = async () => {
-    if (!selectedDate) return
+    if (!selectedDate || isSubmittingDayRef.current) return
     if (!canSubmitTimesheet) {
       setSubmissionFeedback({ type: 'error', message: 'HR and CEO roles cannot submit timesheets (G-10).' })
       return
@@ -673,6 +1057,7 @@ export default function Timesheet() {
 
     const submittedDate = selectedDate
     const reqSeq = ++dayRequestSeqRef.current
+    isSubmittingDayRef.current = true
     setIsSubmittingDay(true)
     setSubmissionFeedback(null)
     try {
@@ -688,6 +1073,7 @@ export default function Timesheet() {
         if (reqSeq !== dayRequestSeqRef.current) return
         if (dayData) setDayViewData(dayData)
         const subList = Array.isArray(subs) ? subs : (subs?.results || [])
+        setDateSubmissions(subList.length > 0 ? subList : [sub])
         const latestSub = subList.length > 0 ? subList[subList.length - 1] : sub
         setCurrentSubmission(latestSub)
       } catch (e) {
@@ -702,6 +1088,7 @@ export default function Timesheet() {
         message: getTimesheetErrorMessage(err, 'Failed to submit timesheet.'),
       })
     } finally {
+      isSubmittingDayRef.current = false
       setIsSubmittingDay(false)
     }
   }
@@ -734,6 +1121,8 @@ export default function Timesheet() {
 
   // 9. TL Decision Handlers (POST /timesheet/submissions/{id}/decision/ or /timesheet/corrections/{id}/decision/)
   const handleApproveSubmission = async (submissionId, item) => {
+    if (isDecidingRef.current) return
+    isDecidingRef.current = true
     setIsDecidingSubmission(true)
     setDecisionError(null)
     try {
@@ -745,12 +1134,18 @@ export default function Timesheet() {
       await loadApprovalQueue()
     } catch (err) {
       setDecisionError(getTimesheetErrorMessage(err, 'Failed to approve item'))
+      if (shouldRefreshApprovalQueueOnError(err)) {
+        await loadApprovalQueue()
+      }
     } finally {
+      isDecidingRef.current = false
       setIsDecidingSubmission(false)
     }
   }
 
   const handleRejectSubmission = async (submissionId, reason, item) => {
+    if (isDecidingRef.current) return false
+    isDecidingRef.current = true
     setIsDecidingSubmission(true)
     setDecisionError(null)
     try {
@@ -763,14 +1158,20 @@ export default function Timesheet() {
       return true
     } catch (err) {
       setDecisionError(getTimesheetErrorMessage(err, 'Failed to reject item'))
+      if (shouldRefreshApprovalQueueOnError(err)) {
+        await loadApprovalQueue()
+        return true
+      }
       return false
     } finally {
+      isDecidingRef.current = false
       setIsDecidingSubmission(false)
     }
   }
 
   const handleApproveReconciliation = async (recId) => {
-    if (!recId || typeof timesheetApi.decideReconciliation !== 'function') return
+    if (!recId || typeof timesheetApi.decideReconciliation !== 'function' || isDecidingRef.current) return
+    isDecidingRef.current = true
     setIsDecidingSubmission(true)
     setDecisionError(null)
     try {
@@ -778,13 +1179,18 @@ export default function Timesheet() {
       await loadApprovalQueue()
     } catch (err) {
       setDecisionError(getTimesheetErrorMessage(err, 'Failed to approve reconciliation request'))
+      if (shouldRefreshApprovalQueueOnError(err)) {
+        await loadApprovalQueue()
+      }
     } finally {
+      isDecidingRef.current = false
       setIsDecidingSubmission(false)
     }
   }
 
   const handleRejectReconciliation = async (recId, reason) => {
-    if (!recId || typeof timesheetApi.decideReconciliation !== 'function') return false
+    if (!recId || typeof timesheetApi.decideReconciliation !== 'function' || isDecidingRef.current) return false
+    isDecidingRef.current = true
     setIsDecidingSubmission(true)
     setDecisionError(null)
     try {
@@ -793,8 +1199,13 @@ export default function Timesheet() {
       return true
     } catch (err) {
       setDecisionError(getTimesheetErrorMessage(err, 'Failed to reject reconciliation request'))
+      if (shouldRefreshApprovalQueueOnError(err)) {
+        await loadApprovalQueue()
+        return true
+      }
       return false
     } finally {
+      isDecidingRef.current = false
       setIsDecidingSubmission(false)
     }
   }
@@ -809,10 +1220,9 @@ export default function Timesheet() {
 
   const moveDate = (amount) => {
     if (!selectedDate) return
-    if (view === 'week') {
-      setSelectedDate(formatDateISO(addDays(new Date(selectedDate), amount * 7)))
-    } else {
-      setSelectedDate(formatDateISO(addDays(new Date(selectedDate), amount)))
+    const nextIso = addDaysToIsoDate(selectedDate, view === 'week' ? amount * 7 : amount)
+    if (nextIso) {
+      setSelectedDate(nextIso)
     }
   }
 
@@ -824,8 +1234,8 @@ export default function Timesheet() {
 
   const totalQueueCount = approvalQueue.length + (isTL || isDesigneeReviewer ? pendingReconciliations.length : 0)
 
-  const { dayName: currentDayName, dayNum: currentDayNum } = getDayHeaderDetails(selectedDate)
-  const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate])
+  const { dayName: currentDayName, dayNum: currentDayNum } = getCivilDayHeaderDetails(selectedDate)
+  const weekDates = useMemo(() => getWeekDatesInCivilCalendar(selectedDate), [selectedDate])
 
   return (
     <DashboardLayout>
@@ -904,11 +1314,11 @@ export default function Timesheet() {
           </div>
         </div>
 
-        {companyDateError && (
+        {(companyDateError || timezoneConfigError) && (
           <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-700 shadow-sm">
             <div className="flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
-              <span>{companyDateError}</span>
+              <span>{companyDateError || timezoneConfigError}</span>
             </div>
             <button
               type="button"
@@ -1230,7 +1640,7 @@ export default function Timesheet() {
               </div>
             ) : (
               <form onSubmit={handleSaveSession}>
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-6">
+                <div className={`grid grid-cols-1 gap-4 ${isHR ? 'md:grid-cols-7' : 'md:grid-cols-6'}`}>
               {/* Date Picker */}
               <div className="md:col-span-1">
                 <label className="block text-[13px] font-semibold text-[#374151] mb-1.5">Date</label>
@@ -1238,32 +1648,68 @@ export default function Timesheet() {
                   value={selectedDate}
                   onChange={(d) => setSelectedDate(d)}
                   maxDate={serverToday}
+                  todayDate={serverToday}
                   className="w-full rounded-xl border border-[#d1d5db] px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none"
                 />
               </div>
 
+              {/* Explicit Category Selector for HR (TS-D-55 vs Contract §2 PROJECT) */}
+              {isHR && (
+                <div className="md:col-span-1">
+                  <label htmlFor="timesheet-category" className="block text-[13px] font-semibold text-[#374151] mb-1.5">
+                    Category
+                  </label>
+                  <select
+                    id="timesheet-category"
+                    value={entryCategory}
+                    onChange={(e) => {
+                      const nextCat = e.target.value
+                      setEntryCategory(nextCat)
+                      if (nextCat !== 'PROJECT') {
+                        setSelectedProjectId('')
+                        setSelectedTaskId('')
+                        setAvailableTasks([])
+                        setEditingTaskName('')
+                      }
+                    }}
+                    className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none"
+                  >
+                    <option value="HR_VIRTUAL">Human Resources</option>
+                    <option value="PROJECT">Project</option>
+                  </select>
+                </div>
+              )}
+
               {/* Project Dropdown */}
               {!isCEO && (
                 <div className="md:col-span-1">
-                  <label className="block text-[13px] font-semibold text-[#374151] mb-1.5">
-                    Project {isHR && <span className="text-xs font-normal text-slate-400">(Optional)</span>}
+                  <label htmlFor="timesheet-project" className="block text-[13px] font-semibold text-[#374151] mb-1.5">
+                    Project {isHR && <span className="text-xs font-normal text-slate-400">({entryCategory === 'HR_VIRTUAL' ? 'Virtual' : 'Member Only'})</span>}
                   </label>
                   <select
-                    value={selectedProjectId}
+                    id="timesheet-project"
+                    value={entryCategory === 'PROJECT' ? selectedProjectId : ''}
                     onChange={(e) => {
                       const val = e.target.value
                       setSelectedProjectId(val)
                       setSelectedTaskId('')
                       setAvailableTasks([])
+                      setEditingTaskName('')
                     }}
-                    disabled={isLoadingProjects || (userProjects.length === 0 && !selectedProjectId)}
+                    disabled={
+                      entryCategory !== 'PROJECT' ||
+                      isLoadingProjects ||
+                      (userProjects.length === 0 && !selectedProjectId)
+                    }
                     className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-slate-50"
                   >
-                    {userProjects.length === 0 && !selectedProjectId ? (
+                    {entryCategory !== 'PROJECT' ? (
+                      <option value="">Human Resources (Default)</option>
+                    ) : userProjects.length === 0 && !selectedProjectId ? (
                       <option value="">No assigned projects</option>
                     ) : (
                       <>
-                        <option value="">{isHR ? 'Human Resources (Default)' : 'Select Project'}</option>
+                        <option value="">Select Project</option>
                         {userProjects.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name || p.title}
@@ -1276,7 +1722,7 @@ export default function Timesheet() {
                       </>
                     )}
                   </select>
-                  {userProjects.length === 0 && !isHR && (
+                  {userProjects.length === 0 && entryCategory === 'PROJECT' && (
                     <p className="mt-1 text-[11px] text-amber-700">Contact PM or TL to be added to a project roster.</p>
                   )}
                 </div>
@@ -1285,22 +1731,30 @@ export default function Timesheet() {
               {/* Task Dropdown */}
               {!isCEO && (
                 <div className="md:col-span-1">
-                  <label className="block text-[13px] font-semibold text-[#374151] mb-1.5">
+                  <label htmlFor="timesheet-task" className="block text-[13px] font-semibold text-[#374151] mb-1.5">
                     Task{' '}
                     {isHR && (
                       <span className="text-xs font-normal text-slate-400">
-                        {selectedProjectId ? '(Required for Project)' : '(Optional for General HR)'}
+                        {entryCategory === 'PROJECT' ? '(Assigned Only)' : '(General Task)'}
                       </span>
                     )}
                   </label>
                   <select
-                    value={selectedTaskId}
+                    id="timesheet-task"
+                    value={entryCategory === 'PROJECT' ? selectedTaskId : ''}
                     onChange={(e) => setSelectedTaskId(e.target.value)}
-                    disabled={!selectedProjectId || isLoadingTasks || (availableTasks.length === 0 && !selectedTaskId)}
+                    disabled={
+                      entryCategory !== 'PROJECT' ||
+                      !selectedProjectId ||
+                      isLoadingTasks ||
+                      (availableTasks.length === 0 && !selectedTaskId)
+                    }
                     className="w-full rounded-xl border border-[#d1d5db] bg-white px-3 py-2 text-sm text-[#111827] focus:border-[#2563eb] focus:outline-none disabled:bg-slate-50"
                   >
-                    {!selectedProjectId ? (
-                      <option value="">{isHR ? 'General Task (Default)' : 'Select Project First'}</option>
+                    {entryCategory !== 'PROJECT' ? (
+                      <option value="">General Task (Default)</option>
+                    ) : !selectedProjectId ? (
+                      <option value="">Select Project First</option>
                     ) : availableTasks.length === 0 && !selectedTaskId ? (
                       <option value="">No active tasks assigned to you</option>
                     ) : (
@@ -1363,6 +1817,22 @@ export default function Timesheet() {
               </div>
             </div>
 
+            {sessionWindow.valid && sessionWindow.isOvernight && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-900">
+                <span className="font-bold">Overnight session (ends {sessionWindow.endDate}):</span>
+                <span>
+                  {formatMinutes(sessionWindow.day1Minutes)} on {sessionWindow.startDate}
+                  {sessionWindow.day2Minutes > 0
+                    ? ` + ${formatMinutes(sessionWindow.day2Minutes)} on ${sessionWindow.endDate}`
+                    : ' (ends cleanly at midnight 00:00)'}
+                </span>
+              </div>
+            )}
+
+            {startTime && endTime && !sessionWindow.valid && sessionWindow.error && (
+              <p className="mt-2 text-xs font-semibold text-red-600">{sessionWindow.error}</p>
+            )}
+
             {/* Description & Action Buttons */}
             <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex-1">
@@ -1413,13 +1883,20 @@ export default function Timesheet() {
             onApproveReconciliation={handleApproveReconciliation}
             onRejectReconciliation={handleRejectReconciliation}
             onRefresh={loadApprovalQueue}
+            onClearDecisionError={() => setDecisionError(null)}
             isDeciding={isDecidingSubmission}
             decisionError={decisionError}
             isCEO={isCEO}
+            companyTimezone={effectiveSelectedTimezone || COMPANY_TIMEZONE}
+            correctionSlaDays={companySettings?.correction_sla_working_days}
           />
         ) : view === 'discrepancies' ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <DiscrepancyFlagsList date={selectedDate} currentUser={currentUser} />
+            <DiscrepancyFlagsList
+              date={selectedDate}
+              currentUser={currentUser}
+              companyTimezone={effectiveSelectedTimezone || COMPANY_TIMEZONE}
+            />
           </div>
         ) : view === 'day' ? (
           <>
@@ -1428,6 +1905,7 @@ export default function Timesheet() {
               dayName={currentDayName}
               dayNum={currentDayNum}
               dayData={dayViewData}
+              companyTimezone={effectiveSelectedTimezone || COMPANY_TIMEZONE}
               isLoading={isLoadingDay}
               error={dayError}
               onMoveDate={moveDate}
@@ -1436,6 +1914,34 @@ export default function Timesheet() {
               onDeleteSession={isDayLocked ? null : handleDeleteSession}
               deletingSessionId={deletingSessionId}
             />
+
+            {dateSubmissions.length > 1 && (
+              <div className="rounded-2xl border border-[#e5e7eb] bg-white p-5 shadow-sm space-y-2.5">
+                <h3 className="text-sm font-bold text-[#111827]">
+                  Submission History for {selectedDate} ({dateSubmissions.length})
+                </h3>
+                <div className="space-y-2">
+                  {dateSubmissions.map((sub, idx) => (
+                    <div
+                      key={sub.id || `sub-v-${sub.version || idx}`}
+                      className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-800">v{sub.version || idx + 1}</span>
+                          <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-800">
+                            {sub.status}
+                          </span>
+                        </div>
+                        {sub.rejection_reason && (
+                          <p className="text-red-700 font-medium">Rejection Reason: {sub.rejection_reason}</p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {(dateCorrections.length > 1 || (dateCorrections.length === 1 && !hasPendingCorrection && !hasRejectedCorrection)) && (
               <div className="rounded-2xl border border-[#e5e7eb] bg-white p-5 shadow-sm space-y-3">
@@ -1499,6 +2005,8 @@ export default function Timesheet() {
             selectedDate={selectedDate}
             weeklyData={weeklyData}
             isLoading={isLoadingWeek}
+            error={weekError}
+            onRetry={() => selectedDate && fetchWeekData(selectedDate)}
             userProjects={userProjects}
             onMoveDate={moveDate}
             onGoToToday={goToToday}
@@ -1517,6 +2025,7 @@ export default function Timesheet() {
             currentSegments={dayViewData?.segments || []}
             projects={userProjects}
             currentUser={currentUser}
+            companyTimezone={effectiveSelectedTimezone || COMPANY_TIMEZONE}
             onClose={() => setIsCorrectionModalOpen(false)}
             onCorrectionSuccess={handleCorrectionSuccess}
           />
@@ -1526,60 +2035,12 @@ export default function Timesheet() {
   )
 }
 
-function computeDayLayoutCards(segments, hourHeight) {
-  let lastBottom = 0
-  const GAP = 8
-  const list = []
-
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]
-    const sessionId = seg.session_id || seg.id || `seg-${i}`
-    const startIso = seg.start_at || seg.start_instant
-    const endIso = seg.end_at || seg.end_instant
-
-    let startHour = 9.0
-    const startParts = getTimePartsInTimezone(startIso, seg.timezone_name || COMPANY_TIMEZONE)
-    if (startParts) {
-      startHour = startParts.hour + startParts.minute / 60
-    }
-
-    const calculatedMinutes = calculateMinutesFromInstants(startIso, endIso)
-    const cardMinutes = Number(seg.duration_minutes) || calculatedMinutes || 0
-    const durMinutes = cardMinutes || 60
-    const durHours = durMinutes / 60
-    const isShort = durMinutes < 60
-    const hasDesc = Boolean(seg.description || seg.notes || seg.summary)
-
-    const desiredTop = Math.max(0, (startHour - TIMELINE_START) * hourHeight + 4)
-    const naturalHeight = durHours * hourHeight - GAP
-    const minHeight = isShort ? (hasDesc ? 68 : 50) : Math.max(76, naturalHeight)
-    const height = Math.max(minHeight, naturalHeight)
-
-    const actualTop = Math.max(desiredTop, lastBottom > 0 ? lastBottom + GAP : 4)
-    lastBottom = actualTop + height
-
-    list.push({
-      ...seg,
-      sessionId,
-      startIso,
-      endIso,
-      startHour,
-      durationMinutes: cardMinutes,
-      description: seg.description || seg.notes || seg.summary || '',
-      renderedTop: actualTop,
-      renderedHeight: height,
-      isShort,
-    })
-  }
-
-  return list
-}
-
 function DayCalendarView({
   dateStr,
   dayName,
   dayNum,
   dayData,
+  companyTimezone = COMPANY_TIMEZONE,
   isLoading,
   error,
   onMoveDate,
@@ -1592,17 +2053,18 @@ function DayCalendarView({
   const segments = dayData?.segments
 
   const computedCards = useMemo(() => {
-    return computeDayLayoutCards(segments || [], hourHeight)
-  }, [segments, hourHeight])
+    return computeTimelineCardsLayout(segments || [], hourHeight, companyTimezone, TIMELINE_START)
+  }, [segments, hourHeight, companyTimezone])
 
   const totalPixelHeight = useMemo(() => {
-    const highestCardBottom =
-      computedCards.length > 0
-        ? computedCards[computedCards.length - 1].renderedTop +
-          computedCards[computedCards.length - 1].renderedHeight +
-          60
-        : TIMELINE_HOURS * hourHeight
-    return Math.max(TIMELINE_HOURS * hourHeight, highestCardBottom)
+    if (computedCards.length === 0) {
+      return TIMELINE_HOURS * hourHeight
+    }
+    const maxCardBottom = computedCards.reduce(
+      (maxBottom, card) => Math.max(maxBottom, card.renderedTop + card.renderedHeight),
+      0
+    )
+    return Math.max(TIMELINE_HOURS * hourHeight, maxCardBottom + 60)
   }, [computedCards, hourHeight])
 
   const rows = useMemo(() => {
@@ -1621,14 +2083,7 @@ function DayCalendarView({
           </div>
           <div>
             <h3 className="text-base font-bold text-[#111827]">
-              {dateStr
-                ? new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-US', {
-                    weekday: 'long',
-                    month: 'long',
-                    day: 'numeric',
-                    year: 'numeric',
-                  })
-                : 'Loading company date...'}
+              {dateStr ? formatCivilDateHeading(dateStr) || 'Loading company date...' : 'Loading company date...'}
             </h3>
             <p className="text-xs text-slate-500">
               Total Logged: <strong className="text-blue-600">{formatMinutes(dayData?.total_minutes || 0)}</strong>
@@ -1698,6 +2153,8 @@ function DayCalendarView({
                 return (
                   <div
                     key={card.sessionId}
+                    data-testid={`timeline-card-${card.sessionId}`}
+                    data-start-hour={card.startHour}
                     style={{
                       top: `${card.renderedTop}px`,
                       height: `${card.renderedHeight}px`,
@@ -1743,7 +2200,7 @@ function DayCalendarView({
 
                           {/* Start - End Range */}
                           <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
-                            {formatInstantRange(card.startIso, card.endIso, card.timezone_name)}
+                            {formatInstantRange(card.startIso, card.endIso, card.cardZone || card.timezone_name || companyTimezone)}
                           </span>
                         </div>
 
@@ -1814,6 +2271,8 @@ function WeekCalendarView({
   selectedDate,
   weeklyData,
   isLoading,
+  error = null,
+  onRetry,
   userProjects = [],
   onMoveDate,
   onGoToToday,
@@ -1839,6 +2298,24 @@ function WeekCalendarView({
   return (
     <div className="space-y-6">
       {/* Week Header Summary Bar */}
+      {error && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-700 shadow-sm">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+            <span>{error}</span>
+          </div>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="rounded-lg border border-red-300 bg-white px-3 py-1 text-xs font-bold text-red-700 hover:bg-red-100 transition"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between rounded-2xl border border-[#e5e7eb] bg-white p-6 shadow-sm">
         <div>
           <div className="flex items-center gap-2">
@@ -1853,7 +2330,7 @@ function WeekCalendarView({
             <span className="text-sm font-medium text-slate-500">/ {formatMinutes(targetMinutes)} Target</span>
             {differenceMinutes >= 0 ? (
               <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 border border-emerald-200">
-                {differenceMinutes === 0 ? 'On Target (40h)' : `+${formatMinutes(differenceMinutes)} ahead`}
+                {differenceMinutes === 0 ? `On Target (${formatMinutes(targetMinutes)})` : `+${formatMinutes(differenceMinutes)} ahead`}
               </span>
             ) : (
               <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-800 border border-amber-200">
@@ -1940,14 +2417,15 @@ function WeekCalendarView({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-7">
         {weekDates.map((dateStr, idx) => {
           const isSelected = dateStr === selectedDate
-          const dateObj = new Date(`${dateStr}T00:00:00`)
-          const dayNum = dateObj.getDate()
+          const { dayNum } = getCivilDayHeaderDetails(dateStr)
 
           return (
-            <div
+            <button
+              type="button"
               key={dateStr}
               onClick={() => onSelectDate(dateStr)}
-              className={`cursor-pointer rounded-2xl border p-4 transition text-center shadow-xs hover:border-blue-400 ${
+              aria-label={`View ${weekDayLabels[idx]} ${dateStr}`}
+              className={`cursor-pointer rounded-2xl border p-4 transition text-center shadow-xs hover:border-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
                 isSelected ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/20' : 'border-[#e5e7eb] bg-white'
               }`}
             >
@@ -1956,7 +2434,7 @@ function WeekCalendarView({
               <div className="mt-3 rounded-lg bg-slate-50 p-2 border border-slate-100 hover:bg-blue-50">
                 <span className="text-xs font-bold text-slate-700 block">Click to View</span>
               </div>
-            </div>
+            </button>
           )
         })}
       </div>

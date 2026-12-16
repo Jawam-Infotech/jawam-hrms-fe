@@ -17,6 +17,7 @@ export const NAV_CONFIG = {
     { id: 'performance', label: 'Performance', icon: '⭐', path: '/performance' },
     { id: 'payroll', label: 'Payroll', icon: '💰', path: '/payroll' },
     { id: 'assets', label: 'Assets', icon: '🔧', path: '/assets' },
+    { id: 'cancellations-mine', label: 'My Cancellations', icon: '↩️', path: '/cancellations/mine' },
   ],
   TL: [
     { id: 'dashboard', label: 'Dashboard', icon: '📊', path: '/dashboard/team-leader' },
@@ -29,6 +30,7 @@ export const NAV_CONFIG = {
     { id: 'performance', label: 'Performance', icon: '⭐', path: '/performance' },
     { id: 'payroll', label: 'Payroll', icon: '💰', path: '/payroll' },
     { id: 'assets', label: 'Assets', icon: '🖥️', path: '/assets' },
+    { id: 'cancellations-mine', label: 'My Cancellations', icon: '↩️', path: '/cancellations/mine' },
   ],
   HR: [
     { id: 'dashboard', label: 'Dashboard', icon: '📊', path: '/dashboard/hr' },
@@ -43,6 +45,7 @@ export const NAV_CONFIG = {
     { id: 'performance', label: 'Performance', icon: '⭐', path: '/performance' },
     { id: 'payroll', label: 'Payroll', icon: '💰', path: '/payroll' },
     { id: 'assets', label: 'Assets', icon: '🔧', path: '/assets' },
+    { id: 'cancellations-mine', label: 'My Cancellations', icon: '↩️', path: '/cancellations/mine' },
   ],
   CEO: [
     { id: 'dashboard', label: 'Dashboard', icon: '📊', path: '/dashboard/ceo' },
@@ -60,5 +63,6 @@ export const NAV_CONFIG = {
     { id: 'assets', label: 'Assets', icon: '🔧', path: '/assets' },
     { id: 'reports', label: 'Reports', icon: '📈', path: '/reports' },
     { id: 'invoice', label: 'Invoice', icon: '🧾', path: '/invoice' },
+    { id: 'cancellations-mine', label: 'My Cancellations', icon: '↩️', path: '/cancellations/mine' },
   ],
 }

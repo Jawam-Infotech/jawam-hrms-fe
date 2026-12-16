@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import api from './axios.js'
 import { timesheetApi } from './timesheet.api.js'
-import { TIMESHEET_ENDPOINTS } from './endpoints.js'
+import { COMPANY_SETTINGS_ENDPOINTS, TIMESHEET_ENDPOINTS } from './endpoints.js'
 
 vi.mock('./axios.js', () => ({
   default: {
@@ -77,6 +77,13 @@ describe('timesheetApi service', () => {
       new_reporting_manager_id: 25,
       note: 'Assigning a new reporting manager',
     })
+
+    await expect(
+      timesheetApi.resolveMissingManagerFlag(3, {
+        new_reporting_manager_id: 25,
+        note: '   ',
+      })
+    ).rejects.toThrow('Resolution note is required.')
   })
 
   it('getSessions fetches list of caller sessions', async () => {
@@ -140,14 +147,23 @@ describe('timesheetApi service', () => {
     expect(result.length).toBe(1)
   })
 
-  it('decideSubmission sends decision and optional reason', async () => {
-    api.post.mockResolvedValue({ data: { id: 12, status: 'REJECTED' } })
-    await timesheetApi.decideSubmission(12, { decision: 'REJECT', reason: 'Missing descriptions' })
+  it('decideSubmission sends exact APPROVE / REJECT contract payloads and enforces trimmed rejection reason', async () => {
+    api.post.mockResolvedValueOnce({ data: { id: 12, status: 'APPROVED' } })
+    await timesheetApi.decideSubmission(12, { action: 'APPROVE', reason: 'ignored' })
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.submissionDecision(12), {
+      action: 'APPROVE',
+    })
+
+    api.post.mockResolvedValueOnce({ data: { id: 12, status: 'REJECTED' } })
+    await timesheetApi.decideSubmission(12, { decision: 'REJECT', reason: '  Missing descriptions  ' })
     expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.submissionDecision(12), {
       action: 'REJECT',
-      decision: 'REJECT',
       reason: 'Missing descriptions',
     })
+
+    await expect(
+      timesheetApi.decideSubmission(12, { action: 'REJECT', reason: '   ' })
+    ).rejects.toThrow('Rejection reason is required.')
   })
 
   it('getWeeklySummary queries week endpoint with date', async () => {
@@ -178,14 +194,23 @@ describe('timesheetApi service', () => {
     expect(result.id).toBe(14)
   })
 
-  it('decideCorrection sends decision action and mandatory rejection reason', async () => {
-    api.post.mockResolvedValue({ data: { id: 14, status: 'REJECTED' } })
-    await timesheetApi.decideCorrection(14, { action: 'REJECT', reason: 'Entries overlap with attendance' })
+  it('decideCorrection sends exact APPROVE / REJECT contract payloads and enforces trimmed rejection reason', async () => {
+    api.post.mockResolvedValueOnce({ data: { id: 14, status: 'APPROVED' } })
+    await timesheetApi.decideCorrection(14, { action: 'APPROVE' })
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.correctionDecision(14), {
+      action: 'APPROVE',
+    })
+
+    api.post.mockResolvedValueOnce({ data: { id: 14, status: 'REJECTED' } })
+    await timesheetApi.decideCorrection(14, { action: 'REJECT', reason: '  Entries overlap with attendance  ' })
     expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.correctionDecision(14), {
       action: 'REJECT',
-      decision: 'REJECT',
       reason: 'Entries overlap with attendance',
     })
+
+    await expect(
+      timesheetApi.decideCorrection(14, { action: 'REJECT', reason: '' })
+    ).rejects.toThrow('Rejection reason is required.')
   })
 
   it('withdrawCorrection posts to withdraw endpoint (H-04)', async () => {
@@ -202,5 +227,62 @@ describe('timesheetApi service', () => {
       params: { local_date: '2026-11-26' },
     })
     expect(result.length).toBe(1)
+  })
+
+  it('company settings and timezone schedule endpoints match contract §11', async () => {
+    api.get.mockResolvedValueOnce({ data: { weekly_target_hours: 40, company_timezone: 'Asia/Kolkata' } })
+    const settings = await timesheetApi.getCompanySettings()
+    expect(api.get).toHaveBeenCalledWith(COMPANY_SETTINGS_ENDPOINTS.settings)
+    expect(settings.weekly_target_hours).toBe(40)
+
+    const updatePayload = { effective_from: '2027-01-01T00:00:00+05:30', weekly_target_hours: 45 }
+    api.post.mockResolvedValueOnce({ data: { new: { weekly_target_hours: 45 } } })
+    await timesheetApi.updateCompanySettings(updatePayload)
+    expect(api.post).toHaveBeenCalledWith(COMPANY_SETTINGS_ENDPOINTS.settings, updatePayload)
+
+    api.get.mockResolvedValueOnce({
+      data: [
+        {
+          id: 1,
+          effective_date: '2026-01-01',
+          previous_timezone: 'Asia/Kolkata',
+          new_timezone: 'Asia/Kolkata',
+          changed_by_id: 1,
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    })
+    const schedule = await timesheetApi.getTimezoneSchedule()
+    expect(api.get).toHaveBeenCalledWith(COMPANY_SETTINGS_ENDPOINTS.timezoneSchedule)
+    expect(schedule).toHaveLength(1)
+
+    api.post.mockResolvedValueOnce({ data: { id: 2, new_timezone: 'America/New_York' } })
+    await timesheetApi.updateTimezoneSchedule({
+      effective_date: '2027-02-01',
+      timezone: 'America/New_York',
+    })
+    expect(api.post).toHaveBeenCalledWith(COMPANY_SETTINGS_ENDPOINTS.timezoneSchedule, {
+      effective_date: '2027-02-01',
+      timezone: 'America/New_York',
+    })
+  })
+
+  it('decideReconciliation sends clean APPROVE / REJECT payloads and enforces mandatory rejection reason (§8.6)', async () => {
+    api.post.mockResolvedValueOnce({ data: { id: 14, status: 'APPROVED' } })
+    await timesheetApi.decideReconciliation(14, { action: 'APPROVE', reason: '' })
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.reconciliationDecision(14), {
+      action: 'APPROVE',
+    })
+
+    api.post.mockResolvedValueOnce({ data: { id: 14, status: 'REJECTED' } })
+    await timesheetApi.decideReconciliation(14, { action: 'REJECT', reason: '  Needs timesheet correction instead  ' })
+    expect(api.post).toHaveBeenCalledWith(TIMESHEET_ENDPOINTS.reconciliationDecision(14), {
+      action: 'REJECT',
+      reason: 'Needs timesheet correction instead',
+    })
+
+    await expect(
+      timesheetApi.decideReconciliation(14, { action: 'REJECT', reason: '   ' })
+    ).rejects.toThrow('Rejection reason is required.')
   })
 })

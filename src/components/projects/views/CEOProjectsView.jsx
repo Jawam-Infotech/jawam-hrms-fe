@@ -1,6 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import ProjectCard from '../cards/ProjectCard.jsx'
 import StatusBadge from '../../ui/StatusBadge.jsx'
+import { extractApiErrorInfo } from '../../../utils/timesheetUtils.js'
+import { isPendingProjectRequestStatus } from '../../../utils/projectRequestUtils.js'
 
 function CEOProjectsView({
   projects = [],
@@ -12,6 +14,7 @@ function CEOProjectsView({
   onOpenApprovalModal,
   onOpenClosureModal,
   onOpenChangeReviewModal,
+  onOpenRequestDetail,
   onApproveProjectRequest,
   onRejectProjectRequest,
   onReturnProjectRequest,
@@ -22,6 +25,11 @@ function CEOProjectsView({
   const [decisionModal, setDecisionModal] = useState(null) // { reqId, type: 'RETURN' | 'REJECT', reqName }
   const [decisionReason, setDecisionReason] = useState('')
   const [decisionError, setDecisionError] = useState('')
+  const [decisionSubmitting, setDecisionSubmitting] = useState(false)
+  const [approvingReqId, setApprovingReqId] = useState(null)
+  const [requestQueueError, setRequestQueueError] = useState('')
+  const approveInFlightRef = useRef(false)
+  const modalDecisionInFlightRef = useRef(false)
 
   const filteredProjects = projects.filter((p) => {
     if (filter === 'ALL') return true
@@ -193,20 +201,29 @@ function CEOProjectsView({
                   <p className="text-xs text-[#6d28d9]">Team leaders requesting new project approvals. Evaluate business justification and proposed timeline before deciding.</p>
                 </div>
                 <span className="rounded-full bg-[#ede9fe] px-3 py-1 text-xs font-bold text-[#6d28d9] border border-[#ddd6fe]">
-                  {tlProjectRequests.length} Pending
+                  {tlProjectRequests.filter((r) => isPendingProjectRequestStatus(r.status)).length} Pending
                 </span>
               </div>
 
+              {requestQueueError && (
+                <div className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700" role="alert">
+                  {requestQueueError}
+                </div>
+              )}
+
               <div className="mt-4 space-y-3">
-                {tlProjectRequests.map((req) => (
+                {tlProjectRequests.map((req) => {
+                  const isPendingReq = isPendingProjectRequestStatus(req.status)
+                  return (
                   <div key={req.id} className="rounded-2xl bg-white border border-[#ddd6fe]/60 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="text-[15px] font-bold text-[#111827]">{req.name || req.projectName || req.project_name}</p>
+                          <StatusBadge status={req.status} />
                         </div>
                         <p className="text-xs text-[#6b7280] mt-1">
-                          Requested by: <span className="font-semibold text-[#111827]">{req.requested_by_name || 'Unknown requester'}</span>
+                          Requested by: <span className="font-semibold text-[#111827]">{req.requested_by_name || (req.requested_by_id != null ? `User #${req.requested_by_id}` : 'Unknown requester')}</span>
                           <span className="mx-1.5">•</span>
                           Proposed Timeline: <span className="font-semibold text-[#111827]">{req.proposed_start_date || 'TBD'} to {req.proposed_end_date || req.proposed_target_end_date || 'TBD'}</span>
                         </p>
@@ -220,54 +237,86 @@ function CEOProjectsView({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 flex-shrink-0 self-center">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDecisionModal({
-                              reqId: req.id,
-                              type: 'REJECT',
-                              reqName: req.name || req.projectName || 'Project Request',
-                            })
-                            setDecisionReason('')
-                            setDecisionError('')
-                          }}
-                          className="rounded-full border border-[#fca5a5] bg-white px-3 py-1.5 text-xs font-bold text-[#dc2626] hover:bg-[#fef2f2] transition"
-                        >
-                          Reject
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setDecisionModal({
-                              reqId: req.id,
-                              type: 'RETURN',
-                              reqName: req.name || req.projectName || 'Project Request',
-                            })
-                            setDecisionReason('')
-                            setDecisionError('')
-                          }}
-                          className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 transition"
-                        >
-                          Return for Clarification
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (onApproveProjectRequest) {
-                              onApproveProjectRequest(req.id)
-                            } else if (onGrantTLPermission) {
-                              onGrantTLPermission(req)
-                            }
-                          }}
-                          className="rounded-full bg-[#10b981] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#059669] shadow-sm flex items-center gap-1.5 transition"
-                        >
-                          <span>✓</span> Approve Request
-                        </button>
+                      <div className="flex flex-wrap items-center gap-2 flex-shrink-0 self-center">
+                        {onOpenRequestDetail && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenRequestDetail(req)}
+                            className="rounded-full border border-[#ddd6fe] bg-[#f5f3ff] px-3 py-1.5 text-xs font-semibold text-[#5b21b6] hover:bg-[#ede9fe] transition"
+                          >
+                            Details &amp; History
+                          </button>
+                        )}
+                        {isPendingReq && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={approvingReqId === req.id}
+                              onClick={() => {
+                                setRequestQueueError('')
+                                setDecisionModal({
+                                  reqId: req.id,
+                                  type: 'REJECT',
+                                  reqName: req.name || req.projectName || 'Project Request',
+                                })
+                                setDecisionReason('')
+                                setDecisionError('')
+                              }}
+                              className="rounded-full border border-[#fca5a5] bg-white px-3 py-1.5 text-xs font-bold text-[#dc2626] hover:bg-[#fef2f2] disabled:opacity-50 transition"
+                            >
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              disabled={approvingReqId === req.id}
+                              onClick={() => {
+                                setRequestQueueError('')
+                                setDecisionModal({
+                                  reqId: req.id,
+                                  type: 'RETURN',
+                                  reqName: req.name || req.projectName || 'Project Request',
+                                })
+                                setDecisionReason('')
+                                setDecisionError('')
+                              }}
+                              className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100 disabled:opacity-50 transition"
+                            >
+                              Return for Clarification
+                            </button>
+                            <button
+                              type="button"
+                              disabled={approvingReqId === req.id}
+                              onClick={async () => {
+                                if (approveInFlightRef.current) return
+                                setRequestQueueError('')
+                                approveInFlightRef.current = true
+                                setApprovingReqId(req.id)
+                                try {
+                                  if (onApproveProjectRequest) {
+                                    await onApproveProjectRequest(req.id)
+                                  } else if (onGrantTLPermission) {
+                                    await onGrantTLPermission(req)
+                                  }
+                                } catch (err) {
+                                  setRequestQueueError(
+                                    extractApiErrorInfo(err, 'Failed to approve project request.').message
+                                  )
+                                } finally {
+                                  approveInFlightRef.current = false
+                                  setApprovingReqId(null)
+                                }
+                              }}
+                              className="rounded-full bg-[#10b981] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#059669] shadow-sm flex items-center gap-1.5 disabled:opacity-50 transition"
+                            >
+                              <span>✓</span> {approvingReqId === req.id ? 'Approving...' : 'Approve Request'}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           )}
@@ -460,38 +509,64 @@ function CEOProjectsView({
               <div className="flex justify-end gap-2 pt-2 border-t border-[#f1f5f9]">
                 <button
                   type="button"
-                  onClick={() => setDecisionModal(null)}
-                  className="rounded-full border border-gray-300 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                  disabled={decisionSubmitting}
+                  onClick={() => {
+                    setDecisionModal(null)
+                    setDecisionError('')
+                  }}
+                  className="rounded-full border border-gray-300 px-4 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!decisionReason.trim()) {
-                      setDecisionError('Reason is required.')
+                  disabled={decisionSubmitting}
+                  onClick={async () => {
+                    if (modalDecisionInFlightRef.current) return
+                    const trimmed = decisionReason.trim()
+                    if (!trimmed) {
+                      setDecisionError(
+                        decisionModal.type === 'RETURN'
+                          ? 'Clarification note is required.'
+                          : 'Rejection reason is required.'
+                      )
                       return
                     }
-                    if (decisionModal.type === 'RETURN') {
-                      if (onReturnProjectRequest) {
-                        onReturnProjectRequest(decisionModal.reqId, { note: decisionReason.trim() })
-                      }
-                    } else {
-                      if (onRejectProjectRequest) {
-                        onRejectProjectRequest(decisionModal.reqId, decisionReason.trim())
+                    setDecisionError('')
+                    modalDecisionInFlightRef.current = true
+                    setDecisionSubmitting(true)
+                    try {
+                      if (decisionModal.type === 'RETURN') {
+                        if (onReturnProjectRequest) {
+                          await onReturnProjectRequest(decisionModal.reqId, { note: trimmed })
+                        }
+                      } else if (onRejectProjectRequest) {
+                        await onRejectProjectRequest(decisionModal.reqId, trimmed)
                       } else if (onDenyTLRequest) {
-                        onDenyTLRequest(decisionModal.reqId)
+                        await onDenyTLRequest(decisionModal.reqId)
                       }
+                      setDecisionModal(null)
+                      setDecisionReason('')
+                    } catch (err) {
+                      setDecisionError(
+                        extractApiErrorInfo(err, 'Failed to submit decision.').message
+                      )
+                    } finally {
+                      modalDecisionInFlightRef.current = false
+                      setDecisionSubmitting(false)
                     }
-                    setDecisionModal(null)
                   }}
-                  className={`rounded-full px-5 py-2 text-xs font-bold text-white shadow transition ${
+                  className={`rounded-full px-5 py-2 text-xs font-bold text-white shadow transition disabled:opacity-50 ${
                     decisionModal.type === 'RETURN'
                       ? 'bg-amber-600 hover:bg-amber-700'
                       : 'bg-red-600 hover:bg-red-700'
                   }`}
                 >
-                  {decisionModal.type === 'RETURN' ? 'Send for Clarification' : 'Confirm Rejection'}
+                  {decisionSubmitting
+                    ? 'Submitting...'
+                    : decisionModal.type === 'RETURN'
+                    ? 'Send for Clarification'
+                    : 'Confirm Rejection'}
                 </button>
               </div>
             </div>

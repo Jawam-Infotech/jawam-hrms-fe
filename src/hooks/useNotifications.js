@@ -21,12 +21,17 @@ function useNotifications() {
   const [isMarkingAllRead, setIsMarkingAllRead] = useState(false)
   const [deletingNotificationId, setDeletingNotificationId] = useState(null)
   const [isClearingAll, setIsClearingAll] = useState(false)
+  const [unreadOnly, setUnreadOnly] = useState(false)
   const inFlightRequest = useRef(null)
   const lastRefreshAt = useRef(0)
+  const unreadOnlyRef = useRef(false)
 
-  const loadNotifications = useCallback(async ({ force = false } = {}) => {
-    if (inFlightRequest.current) return inFlightRequest.current
+  const loadNotifications = useCallback(async ({ force = false, unreadOnlyOverride = undefined } = {}) => {
+    if (inFlightRequest.current && !force) return inFlightRequest.current
     if (!force && Date.now() - lastRefreshAt.current < MIN_REFRESH_INTERVAL) return null
+
+    const effectiveUnreadOnly =
+      typeof unreadOnlyOverride === 'boolean' ? unreadOnlyOverride : unreadOnlyRef.current
 
     const request = (async () => {
     try {
@@ -35,7 +40,7 @@ function useNotifications() {
 
       const [notificationResponse, unreadResponse] =
         await Promise.all([
-          getAllNotifications(),
+          getAllNotifications(effectiveUnreadOnly ? { unread_only: true } : {}),
           getUnreadNotificationCount().catch(() => 0),
         ])
 
@@ -200,6 +205,13 @@ function useNotifications() {
     }
   }, [loadNotifications])
 
+  const toggleUnreadOnly = useCallback(() => {
+    const next = !unreadOnlyRef.current
+    unreadOnlyRef.current = next
+    setUnreadOnly(next)
+    void loadNotifications({ force: true, unreadOnlyOverride: next })
+  }, [loadNotifications])
+
   return {
     notifications,
     unreadCount,
@@ -212,6 +224,8 @@ function useNotifications() {
     deletingNotificationId,
     clearAll,
     isClearingAll,
+    unreadOnly,
+    toggleUnreadOnly,
     refreshNotifications: () => loadNotifications({ force: true }),
   }
 }

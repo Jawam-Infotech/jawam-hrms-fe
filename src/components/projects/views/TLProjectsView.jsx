@@ -1,6 +1,12 @@
 import { useState } from 'react'
 import ProjectCard from '../cards/ProjectCard.jsx'
 import StatusBadge from '../../ui/StatusBadge.jsx'
+import {
+  isClarifyingProjectRequestStatus,
+  isOwnProjectRequest,
+  isPendingProjectRequestStatus,
+  isTerminalProjectRequestStatus,
+} from '../../../utils/projectRequestUtils.js'
 
 function TLProjectsView({
   projects = [],
@@ -8,22 +14,32 @@ function TLProjectsView({
   tcrReviews = [],
   myTasks = [],
   tlProjectRequests = [],
+  currentUser = null,
   onOpenUpdateModal,
   onOpenDetailModal,
   onOpenApprovalModal,
   onOpenChangeReviewModal,
   onOpenRequestModal,
+  onOpenRequestDetail,
   onWithdrawRequest,
 }) {
   const [filter, setFilter] = useState('ALL')
-  const pendingRequests = (tlProjectRequests || []).filter(
-    (r) => ['PENDING', 'PENDING_CEO_APPROVAL', 'SUBMITTED'].includes(String(r.status || '').toUpperCase())
+  const ownProjectRequests = (tlProjectRequests || []).filter((req) =>
+    isOwnProjectRequest(req, currentUser)
   )
-  const returnedRequests = (tlProjectRequests || []).filter(
-    (r) => ['RETURNED', 'CHANGES_REQUESTED', 'NEEDS_CLARIFICATION'].includes(String(r.status || '').toUpperCase())
+  const pendingRequests = ownProjectRequests.filter((r) =>
+    isPendingProjectRequestStatus(r.status)
   )
-  const approvedRequests = (tlProjectRequests || []).filter(
+  const returnedRequests = ownProjectRequests.filter((r) =>
+    isClarifyingProjectRequestStatus(r.status)
+  )
+  const approvedRequests = ownProjectRequests.filter(
     (r) => String(r.status || '').toUpperCase() === 'APPROVED'
+  )
+  const closedOrRejectedRequests = ownProjectRequests.filter(
+    (r) =>
+      isTerminalProjectRequestStatus(r.status) &&
+      String(r.status || '').trim().toUpperCase() !== 'APPROVED'
   )
 
   const filteredProjects = projects.filter((p) => {
@@ -69,7 +85,16 @@ function TLProjectsView({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 self-end sm:self-center">
+          <div className="flex flex-wrap items-center gap-2 self-end sm:self-center">
+            {onOpenRequestDetail && (
+              <button
+                type="button"
+                onClick={() => onOpenRequestDetail(req)}
+                className="rounded-full border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition"
+              >
+                Details &amp; History
+              </button>
+            )}
             {onWithdrawRequest && (
               <button
                 type="button"
@@ -106,10 +131,28 @@ function TLProjectsView({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 self-end sm:self-center">
+          <div className="flex flex-wrap items-center gap-2 self-end sm:self-center">
             <span className="rounded-full bg-blue-200 px-3 py-1 text-xs font-bold text-blue-900 border border-blue-300">
               Pending CEO Decision
             </span>
+            {onOpenRequestDetail && (
+              <button
+                type="button"
+                onClick={() => onOpenRequestDetail(req)}
+                className="rounded-full border border-blue-300 bg-white px-3 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-100 transition"
+              >
+                Details &amp; History
+              </button>
+            )}
+            {onOpenRequestModal && (
+              <button
+                type="button"
+                onClick={() => onOpenRequestModal(req)}
+                className="rounded-full border border-[#7c3aed] bg-white px-3 py-1 text-xs font-semibold text-[#7c3aed] hover:bg-[#f5f3ff] transition"
+              >
+                Edit
+              </button>
+            )}
             {onWithdrawRequest && (
               <button
                 type="button"
@@ -139,11 +182,62 @@ function TLProjectsView({
               </p>
             </div>
           </div>
-          <span className="rounded-full bg-emerald-200 px-3 py-1 text-xs font-bold text-emerald-900 border border-emerald-300">
-            Approved
-          </span>
+          <div className="flex items-center gap-2">
+            {onOpenRequestDetail && (
+              <button
+                type="button"
+                onClick={() => onOpenRequestDetail(req)}
+                className="rounded-full border border-emerald-300 bg-white px-3 py-1 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+              >
+                Details &amp; History
+              </button>
+            )}
+            <span className="rounded-full bg-emerald-200 px-3 py-1 text-xs font-bold text-emerald-900 border border-emerald-300">
+              Approved
+            </span>
+          </div>
         </div>
       ))}
+
+      {/* 4. Decided / Terminal Project Requests (Read-only, view details/history only) */}
+      {closedOrRejectedRequests.length > 0 && (
+        <div className="rounded-[20px] border border-[#e5e7eb] bg-white p-4 shadow-sm">
+          <h3 className="text-xs font-bold uppercase text-[#6b7280] mb-3">
+            Past Project Requests (Read-Only)
+          </h3>
+          <div className="space-y-2">
+            {closedOrRejectedRequests.map((req) => (
+              <div
+                key={req.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-100 bg-[#f8fafc] px-3.5 py-2.5 text-xs"
+              >
+                <div>
+                  <span className="font-bold text-[#111827]">
+                    {req.name || req.projectName}
+                  </span>
+                  {req.decision_reason && (
+                    <span className="ml-2 text-[#6b7280]">
+                      — Reason: {req.decision_reason}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <StatusBadge status={req.status} />
+                  {onOpenRequestDetail && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRequestDetail(req)}
+                      className="rounded-full border border-gray-300 bg-white px-3 py-1 text-[11px] font-semibold text-gray-700 hover:bg-gray-50"
+                    >
+                      Details &amp; History
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
 
       {/* KPI Metrics */}

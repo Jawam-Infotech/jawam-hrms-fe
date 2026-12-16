@@ -23,6 +23,7 @@ vi.mock('../../services/api/index.js', () => ({
     deleteSession: vi.fn(),
     submitDay: vi.fn(),
     getOwnSubmissions: vi.fn(),
+    getApprovalQueue: vi.fn().mockResolvedValue([]),
   },
 }))
 
@@ -143,6 +144,99 @@ describe('Timesheet Phase 4: Week View & Target Summary', () => {
     await waitFor(() => {
       // Switched back to Day View
       expect(screen.getByText('Log Work Session')).toBeDefined()
+    })
+  })
+
+  it('displays dynamic configured weekly target (e.g. 45h) and navigates weeks cleanly via Prev/Next Week (TS-D-53, P0-D)', async () => {
+    timesheetApi.getWeeklySummary.mockResolvedValue({
+      week_start: '2026-11-23',
+      week_end: '2026-11-29',
+      total_minutes: 2700,
+      target_minutes: 2700,
+      difference_minutes: 0,
+      informational: true,
+      governance_minutes: 300,
+      project_minutes: {},
+    })
+
+    renderTimesheet({ id: 401, name: 'CEO', role: 'CEO' })
+
+    fireEvent.click(screen.getByRole('button', { name: /Week View/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('On Target (45h 0m)')).toBeDefined()
+      expect(screen.getByText('Executive Governance')).toBeDefined()
+      expect(screen.getByText('5h 0m')).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /← Prev Week/i }))
+    await waitFor(() => {
+      expect(timesheetApi.getWeeklySummary).toHaveBeenCalledWith('2026-11-19')
+    })
+
+    // Semantic button navigation for week day cards
+    expect(screen.getByRole('button', { name: /View Mon 2026-11-16/i })).toBeDefined()
+  })
+
+  it('shows Retry error banner on weekly summary failure and prevents stale week races', async () => {
+    let resolveOlderWeek
+    let resolveNewerWeek
+    timesheetApi.getWeeklySummary
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveOlderWeek = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNewerWeek = resolve
+          })
+      )
+      .mockRejectedValueOnce(new Error('Weekly service error'))
+      .mockResolvedValueOnce(sampleWeekData)
+
+    renderTimesheet()
+
+    fireEvent.click(screen.getByRole('button', { name: /Week View/i }))
+    await waitFor(() => expect(timesheetApi.getWeeklySummary).toHaveBeenCalledWith('2026-11-26'))
+
+    fireEvent.click(screen.getByRole('button', { name: /← Prev Week/i }))
+    await waitFor(() => expect(timesheetApi.getWeeklySummary).toHaveBeenCalledWith('2026-11-19'))
+
+    // Resolve newer request (2026-11-19) first with 45h, then stale (2026-11-26) with 10h
+    resolveNewerWeek({
+      week_start: '2026-11-16',
+      week_end: '2026-11-22',
+      total_minutes: 2700,
+      target_minutes: 2700,
+      difference_minutes: 0,
+      project_minutes: {},
+    })
+    await waitFor(() => expect(screen.getByText('45h 0m')).toBeDefined())
+
+    resolveOlderWeek({
+      week_start: '2026-11-23',
+      week_end: '2026-11-29',
+      total_minutes: 600,
+      target_minutes: 2400,
+      difference_minutes: -1800,
+      project_minutes: {},
+    })
+    // Stale response must NOT overwrite newer week data
+    await waitFor(() => expect(screen.getByText('45h 0m')).toBeDefined())
+
+    // Next failed week load renders error banner + Retry recovery
+    fireEvent.click(screen.getByRole('button', { name: /Next Week →/i }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Retry$/i })).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/i }))
+    await waitFor(() => {
+      expect(screen.getByText('35h 0m')).toBeDefined()
+      expect(screen.queryByRole('button', { name: /^Retry$/i })).toBeNull()
     })
   })
 })

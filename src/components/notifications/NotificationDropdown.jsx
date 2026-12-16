@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
+import { getNotificationPriorityMeta } from '../../utils/notificationUtils.js'
 
 function formatNotificationTime(value) {
   if (!value) return ''
@@ -31,8 +32,34 @@ function NotificationDropdown({
   deletingNotificationId,
   onClearAll,
   isClearingAll,
+  onSelectNotification,
+  unreadOnly,
+  onToggleUnreadOnly,
 }) {
   const dropdownRef = useRef(null)
+  const [localUnreadOnly, setLocalUnreadOnly] = useState(false)
+  const effectiveUnreadOnly = typeof unreadOnly === 'boolean' ? unreadOnly : localUnreadOnly
+  const displayedNotifications = effectiveUnreadOnly
+    ? (notifications || []).filter((n) => !n.is_read)
+    : notifications || []
+
+  const handleToggleUnread = () => {
+    if (typeof onToggleUnreadOnly === 'function') {
+      onToggleUnreadOnly()
+    } else {
+      setLocalUnreadOnly((prev) => !prev)
+    }
+  }
+
+  const handleNotificationActivate = (notification) => {
+    if (typeof onSelectNotification === 'function') {
+      onSelectNotification(notification)
+      return
+    }
+    if (!notification.is_read && typeof onMarkAsRead === 'function') {
+      onMarkAsRead(notification.id)
+    }
+  }
 
   useEffect(() => {
     const handleOutsideClick = (event) => {
@@ -70,7 +97,19 @@ function NotificationDropdown({
           )}
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          <button
+            type="button"
+            onClick={handleToggleUnread}
+            aria-pressed={effectiveUnreadOnly}
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+              effectiveUnreadOnly
+                ? 'bg-[#3b82f6] text-white'
+                : 'border border-[#e5e7eb] text-[#4b5563] hover:bg-[#f8fafc]'
+            }`}
+          >
+            Unread only
+          </button>
           {unreadCount > 0 && (
             <button
               type="button"
@@ -117,12 +156,12 @@ function NotificationDropdown({
           </div>
         )}
 
-        {!loading && !error && notifications.length === 0 && (
+        {!loading && !error && displayedNotifications.length === 0 && (
           <div className="p-8 text-center">
             <div className="mb-2 text-[28px]">🔔</div>
 
             <p className="text-[14px] font-semibold text-[#374151]">
-              No notifications
+              {effectiveUnreadOnly ? 'No unread notifications' : 'No notifications'}
             </p>
 
             <p className="mt-1 text-[12px] text-[#9ca3af]">
@@ -133,35 +172,50 @@ function NotificationDropdown({
 
         {!loading &&
           !error &&
-          notifications.map((notification) => (
-            <div
-              role="button"
-              tabIndex={0}
-              key={notification.id}
-              onClick={() => {
-                if (!notification.is_read) {
-                  onMarkAsRead(notification.id)
-                }
-              }}
-              className={`w-full border-b border-[#f1f5f9] px-4 py-4 text-left transition-colors hover:bg-[#f8fafc] ${
-                notification.is_read ? 'bg-white' : 'bg-[#eff6ff]'
-              }`}
-            >
-              <div className="flex gap-3">
-                <span
-                  className={`mt-1 h-2.5 w-2.5 flex-shrink-0 rounded-full ${
-                    notification.is_read
-                      ? 'bg-transparent'
-                      : 'bg-[#3b82f6]'
-                  }`}
-                />
+          displayedNotifications.map((notification) => {
+            const priorityMeta = getNotificationPriorityMeta(notification)
+            return (
+              <div
+                role="button"
+                tabIndex={0}
+                key={notification.id}
+                onClick={() => handleNotificationActivate(notification)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    handleNotificationActivate(notification)
+                  }
+                }}
+                className={`w-full border-b border-[#f1f5f9] px-4 py-4 text-left transition-colors hover:bg-[#f8fafc] cursor-pointer ${
+                  notification.is_read ? 'bg-white' : 'bg-[#eff6ff]'
+                } ${priorityMeta?.rowAccentClass || ''}`}
+              >
+                <div className="flex gap-3">
+                  <span
+                    className={`mt-1 h-2.5 w-2.5 flex-shrink-0 rounded-full ${
+                      notification.is_read
+                        ? 'bg-transparent'
+                        : 'bg-[#3b82f6]'
+                    }`}
+                  />
 
-                <div className="min-w-0 flex-1">
-                  {notification.title && (
-                    <p className="text-[13px] font-extrabold text-[#111827] mb-0.5">
-                      {notification.title}
-                    </p>
-                  )}
+                  <div className="min-w-0 flex-1">
+                    {(notification.title || priorityMeta) && (
+                      <div className="mb-0.5 flex items-center gap-1.5 flex-wrap">
+                        {priorityMeta && (
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-black uppercase tracking-wide ${priorityMeta.badgeClass}`}
+                          >
+                            {priorityMeta.label}
+                          </span>
+                        )}
+                        {notification.title && (
+                          <p className="text-[13px] font-extrabold text-[#111827]">
+                            {notification.title}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   <p
                     className={`text-[13px] leading-snug ${
                       notification.is_read
@@ -199,7 +253,7 @@ function NotificationDropdown({
                 </button>
               </div>
             </div>
-          ))}
+          )})}
       </div>
     </div>
   )

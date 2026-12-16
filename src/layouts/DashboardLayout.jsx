@@ -10,6 +10,7 @@ import {
   NOTIF_BC_CHANNEL,
   isNotificationTargetingUser,
 } from '../utils/projectNotificationService.js'
+import { resolveNotificationRoute } from '../utils/notificationUtils.js'
 //import { UserContext } from '../context/UserContext.jsx'
 
 function DashboardLayout({ children }) {
@@ -32,7 +33,21 @@ const {
   deletingNotificationId,
   clearAll,
   isClearingAll,
+  unreadOnly,
+  toggleUnreadOnly,
 } = useNotifications()
+
+  const handleNotificationSelect = (notification) => {
+    if (!notification) return
+    if (!notification.is_read) {
+      void markAsRead(notification.id)
+    }
+    const targetRoute = resolveNotificationRoute(notification, user?.role)
+    setNotificationsOpen(false)
+    if (targetRoute) {
+      navigate(targetRoute)
+    }
+  }
 
   // Listen for real-time notification popups targeted to the active user
   useEffect(() => {
@@ -206,6 +221,9 @@ const {
       onClearAll={clearAll}
       isClearingAll={isClearingAll}
       isMarkingAllRead={isMarkingAllRead}
+      unreadOnly={unreadOnly}
+      onToggleUnreadOnly={toggleUnreadOnly}
+      onSelectNotification={handleNotificationSelect}
       onClose={() => setNotificationsOpen(false)}
     />
   )}

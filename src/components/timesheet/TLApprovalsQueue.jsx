@@ -1,10 +1,12 @@
 import { useState, useMemo } from 'react'
 import { CheckCircle2, XCircle, Clock, AlertCircle, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react'
 import {
+  COMPANY_TIMEZONE,
   formatMinutes,
   calculateMinutesFromInstants,
   formatInstantTime,
   formatInstantRange,
+  getDateKeyInTimezone,
 } from '../../utils/timesheetUtils.js'
 import TimesheetRejectionModal from './TimesheetRejectionModal.jsx'
 
@@ -30,9 +32,12 @@ export default function TLApprovalsQueue({
   onApproveReconciliation,
   onRejectReconciliation,
   onRefresh,
+  onClearDecisionError,
   isDeciding = false,
   decisionError = null,
   isCEO = false,
+  companyTimezone = COMPANY_TIMEZONE,
+  correctionSlaDays = 2,
 }) {
   const [rejectingItem, setRejectingItem] = useState(null)
   const [expandedItems, setExpandedItems] = useState({})
@@ -45,6 +50,7 @@ export default function TLApprovalsQueue({
   }
 
   const handleOpenReject = (item) => {
+    onClearDecisionError?.()
     setRejectingItem(item)
   }
 
@@ -84,7 +90,7 @@ export default function TLApprovalsQueue({
           <p className="text-xs text-slate-500 mt-1">
             {isCEO
               ? 'Review and verify daily timesheets for Team Leads reporting directly to you.'
-              : 'Review and verify daily timesheets for direct reporting team members (SLA: 2 working days, TS-D-52).'}
+              : `Review and verify daily timesheets for direct reporting team members (SLA: ${correctionSlaDays || 2} working days, TS-D-52).`}
           </p>
         </div>
 
@@ -149,15 +155,23 @@ export default function TLApprovalsQueue({
           return acc + (Number(segMins) || 0)
         }, 0)
         const totalMinutes =
-          item.total_minutes && Number(item.total_minutes) > 0
+          item.total_minutes != null && !Number.isNaN(Number(item.total_minutes))
             ? Number(item.total_minutes)
             : segmentsSumMinutes
 
+        const resolvedFullName = [item.first_name, item.last_name]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+          .join(' ')
         const employeeName =
-          item.employee_name ||
+          (typeof item.employee_name === 'string' && item.employee_name.trim()) ||
+          resolvedFullName ||
+          (typeof item.username === 'string' && item.username.trim()) ||
           item.employee?.name ||
+          item.employee?.username ||
           item.user_name ||
           item.submitted_by_name ||
+          userNamesById[String(item.employee_id)] ||
           (item.employee_id ? `Employee #${item.employee_id}` : 'Team Member')
 
         return (
@@ -216,7 +230,7 @@ export default function TLApprovalsQueue({
 
                 <button
                   type="button"
-                  onClick={() => handleOpenReject(item)}
+                  onClick={() => handleOpenReject({ ...item, employee_name: employeeName })}
                   disabled={isDeciding}
                   className="flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 transition disabled:opacity-50"
                 >
@@ -266,10 +280,11 @@ export default function TLApprovalsQueue({
                       const durationMinutes =
                         seg.duration_minutes ??
                         calculateMinutesFromInstants(seg.start_at, seg.end_at)
-                      const timeRange = formatInstantRange(seg.start_at, seg.end_at, seg.timezone_name)
+                      const cardZone = seg.timezone_name || companyTimezone
+                      const timeRange = formatInstantRange(seg.start_at, seg.end_at, cardZone)
                       const origRange =
                         seg.original_start_at && seg.original_end_at
-                          ? formatInstantRange(seg.original_start_at, seg.original_end_at, seg.timezone_name)
+                          ? formatInstantRange(seg.original_start_at, seg.original_end_at, cardZone)
                           : ''
                       const origProj = seg.original_project_name || seg.original_project_title || ''
                       const origTask = seg.original_task_name || seg.original_task_title || ''
@@ -321,6 +336,44 @@ export default function TLApprovalsQueue({
                     })}
                   </div>
                 )}
+
+                {item.isCorrection && Array.isArray(item.break_entries) && item.break_entries.length > 0 && (
+                  <div className="pt-2 space-y-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      Break Reference Entries ({item.break_entries.length})
+                    </h4>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-amber-200 bg-amber-50/40">
+                      {item.break_entries.map((be, bIdx) => {
+                        const beType = String(be.change_type || '').toUpperCase()
+                        const badgeCls = CHANGE_TYPE_BADGE_CLASSES[beType] || CHANGE_TYPE_BADGE_CLASSES.CARRIED
+                        const breakRange =
+                          be.original_break_start && be.original_break_end
+                            ? formatInstantRange(be.original_break_start, be.original_break_end, companyTimezone)
+                            : ''
+                        return (
+                          <div
+                            key={`break-ref-${be.source_break_session_id || bIdx}`}
+                            className="p-2.5 text-xs flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {beType && (
+                                <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${badgeCls}`}>
+                                  {beType}
+                                </span>
+                              )}
+                              <span className="font-semibold text-slate-800">
+                                Attendance BreakSession #{be.source_break_session_id}
+                              </span>
+                            </div>
+                            {breakRange && (
+                              <span className="font-mono text-[11px] text-slate-600">{breakRange}</span>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -368,7 +421,7 @@ export default function TLApprovalsQueue({
                       <>
                         <span> • </span>
                         <span>
-                          Requested: {String(rec.requested_at).slice(0, 10)} {formatInstantTime(rec.requested_at)}
+                          Requested: {getDateKeyInTimezone(rec.requested_at, companyTimezone) || String(rec.requested_at).slice(0, 10)} {formatInstantTime(rec.requested_at, companyTimezone)}
                         </span>
                       </>
                     )}
@@ -376,7 +429,7 @@ export default function TLApprovalsQueue({
                       <>
                         <span> • </span>
                         <span>
-                          Decided: {String(rec.decided_at).slice(0, 10)} {formatInstantTime(rec.decided_at)}
+                          Decided: {getDateKeyInTimezone(rec.decided_at, companyTimezone) || String(rec.decided_at).slice(0, 10)} {formatInstantTime(rec.decided_at, companyTimezone)}
                         </span>
                       </>
                     )}
@@ -422,6 +475,7 @@ export default function TLApprovalsQueue({
 
       {/* Mandatory Rejection Modal */}
       <TimesheetRejectionModal
+        key={rejectingItem ? `${getQueueItemKey(rejectingItem)}-${rejectingItem.isReconciliation ? 'rec' : 'item'}` : 'closed'}
         isOpen={!!rejectingItem}
         onClose={() => setRejectingItem(null)}
         submission={rejectingItem}

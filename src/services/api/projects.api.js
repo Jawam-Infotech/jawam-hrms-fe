@@ -1,6 +1,46 @@
 import api from './axios.js'
 import { PROJECT_ENDPOINTS, PROJECT_REQUEST_ENDPOINTS } from './endpoints.js'
 
+const ALLOWED_PROJECT_REQUEST_CONTENT_KEYS = [
+  'name',
+  'description',
+  'proposed_start_date',
+  'proposed_end_date',
+  'business_justification',
+]
+
+/**
+ * Normalizes TL project-request payloads using an explicit canonical allowlist
+ * so canonical backend fields take precedence over legacy aliases and any
+ * unsupported or UI-only fields are stripped before hitting the API.
+ */
+function normalizeProjectRequestContent(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {}
+
+  const resolved = {
+    name: payload.name,
+    description: payload.description,
+    proposed_start_date: payload.proposed_start_date,
+    proposed_end_date:
+      payload.proposed_end_date !== undefined
+        ? payload.proposed_end_date
+        : payload.proposed_target_end_date,
+    business_justification:
+      payload.business_justification !== undefined
+        ? payload.business_justification
+        : payload.justification,
+  }
+
+  const normalized = {}
+  ALLOWED_PROJECT_REQUEST_CONTENT_KEYS.forEach((key) => {
+    if (resolved[key] !== undefined) {
+      normalized[key] = resolved[key]
+    }
+  })
+
+  return normalized
+}
+
 export const projectsApi = {
   // === E01: Project List (GET) & Project Create (POST) ===
   getProjects: (params = {}) =>
@@ -183,39 +223,64 @@ export const projectsApi = {
   getProjectRequests: (params = {}) =>
     api.get(PROJECT_REQUEST_ENDPOINTS.requests, { params }),
 
-  createProjectRequest: (payload) => {
-    const data = {
-      ...payload,
-      business_justification: payload.business_justification || payload.justification,
-      proposed_end_date: payload.proposed_end_date || payload.proposed_target_end_date,
-    }
-    return api.post(PROJECT_REQUEST_ENDPOINTS.requests, data)
-  },
+  createProjectRequest: (payload) =>
+    api.post(PROJECT_REQUEST_ENDPOINTS.requests, normalizeProjectRequestContent(payload)),
 
   getProjectRequestDetail: (id) =>
     api.get(PROJECT_REQUEST_ENDPOINTS.requestById(id)),
 
-  resubmitProjectRequest: (id, payload) => {
-    const data = {
-      ...payload,
-      business_justification: payload.business_justification || payload.justification,
-      proposed_end_date: payload.proposed_end_date || payload.proposed_target_end_date,
-    }
-    return api.post(PROJECT_REQUEST_ENDPOINTS.resubmit(id), data)
+  updateProjectRequest: (id, payload = {}) =>
+    api.patch(PROJECT_REQUEST_ENDPOINTS.requestById(id), normalizeProjectRequestContent(payload)),
+
+  getProjectRequestAttachments: (id) =>
+    api.get(PROJECT_REQUEST_ENDPOINTS.attachments(id)),
+
+  uploadProjectRequestAttachment: (id, file) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    return api.post(PROJECT_REQUEST_ENDPOINTS.attachments(id), formData)
   },
 
-  approveProjectRequest: (id, payload = {}) =>
-    api.post(PROJECT_REQUEST_ENDPOINTS.approve(id), payload),
+  deleteProjectRequestAttachment: (attachmentId) =>
+    api.delete(PROJECT_REQUEST_ENDPOINTS.attachmentDelete(attachmentId)),
 
-  rejectProjectRequest: (id, reason = '') =>
-    api.post(PROJECT_REQUEST_ENDPOINTS.reject(id), { reason }),
+  downloadProjectRequestAttachment: (attachmentId) =>
+    api.get(PROJECT_REQUEST_ENDPOINTS.attachmentDownload(attachmentId), {
+      responseType: 'blob',
+    }),
 
-  withdrawProjectRequest: (id, reason = '') =>
-    api.post(PROJECT_REQUEST_ENDPOINTS.withdraw(id), { reason }),
+  getProjectRequestEvents: (id) =>
+    api.get(PROJECT_REQUEST_ENDPOINTS.events(id)),
+
+  resubmitProjectRequest: (id, payload) => {
+    const data = normalizeProjectRequestContent(payload)
+    if (Object.keys(data).length > 0) {
+      return api.post(PROJECT_REQUEST_ENDPOINTS.resubmit(id), data)
+    }
+    return api.post(PROJECT_REQUEST_ENDPOINTS.resubmit(id))
+  },
+
+  approveProjectRequest: (id) =>
+    api.post(PROJECT_REQUEST_ENDPOINTS.approve(id)),
+
+  rejectProjectRequest: (id, reason = '') => {
+    const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
+    if (!trimmedReason) {
+      return Promise.reject(new Error('Rejection reason is required.'))
+    }
+    return api.post(PROJECT_REQUEST_ENDPOINTS.reject(id), { reason: trimmedReason })
+  },
+
+  withdrawProjectRequest: (id) =>
+    api.post(PROJECT_REQUEST_ENDPOINTS.withdraw(id)),
 
   returnProjectRequest: (id, note = '') => {
-    const noteText = typeof note === 'object' ? (note.note || note.reason || '') : note
-    return api.post(PROJECT_REQUEST_ENDPOINTS.returnForClarification(id), { note: noteText })
+    const rawNote = typeof note === 'object' && note !== null ? (note.note ?? note.reason ?? '') : note
+    const trimmedNote = typeof rawNote === 'string' ? rawNote.trim() : ''
+    if (!trimmedNote) {
+      return Promise.reject(new Error('Clarification note is required.'))
+    }
+    return api.post(PROJECT_REQUEST_ENDPOINTS.returnForClarification(id), { note: trimmedNote })
   },
 }
 

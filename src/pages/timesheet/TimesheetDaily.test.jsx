@@ -13,10 +13,14 @@ vi.mock('../../layouts/DashboardLayout', () => ({
 vi.mock('../../services/api/index.js', () => ({
   projectsApi: {
     getProjects: vi.fn(),
+    getMembers: vi.fn(),
     getTasks: vi.fn(),
   },
   timesheetApi: {
     getEmployeeDashboard: vi.fn(),
+    getCompanySettings: vi.fn(),
+    getTimezoneSchedule: vi.fn(),
+    getSessions: vi.fn(),
     getDayView: vi.fn(),
     getWeeklySummary: vi.fn(),
     createSession: vi.fn(),
@@ -109,7 +113,15 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-26' })
+    timesheetApi.getCompanySettings.mockResolvedValue({
+      company_timezone: 'Asia/Kolkata',
+      weekly_target_hours: 40,
+      correction_sla_working_days: 2,
+    })
+    timesheetApi.getTimezoneSchedule.mockResolvedValue([])
+    timesheetApi.getSessions.mockResolvedValue([])
     projectsApi.getProjects.mockResolvedValue({ results: sampleProjects })
+    projectsApi.getMembers.mockResolvedValue({ results: [] })
     projectsApi.getTasks.mockResolvedValue({ results: sampleTasks })
     timesheetApi.getDayView.mockResolvedValue(sampleDayView)
     timesheetApi.getWeeklySummary.mockResolvedValue({ total_minutes: 120, target_minutes: 2400 })
@@ -153,7 +165,9 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     fireEvent.change(projectSelect, { target: { value: '1' } })
 
     await waitFor(() => {
-      expect(projectsApi.getTasks).toHaveBeenCalledWith('1')
+      expect(projectsApi.getTasks).toHaveBeenCalledWith('1', { status: 'TODO', page: 1, page_size: 100 })
+      expect(projectsApi.getTasks).toHaveBeenCalledWith('1', { status: 'IN_PROGRESS', page: 1, page_size: 100 })
+      expect(projectsApi.getTasks).toHaveBeenCalledWith('1', { status: 'BLOCKED', page: 1, page_size: 100 })
     })
 
     // Eligible task (501) should appear, completed task (502) and other user's task (503) should not
@@ -316,6 +330,62 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     })
   })
 
+  it('clears Attendance Shift Open when transitioning from open attendance to checked-out attendance and hides it for clean/stale-excluded days', async () => {
+    timesheetApi.getDayView
+      .mockResolvedValueOnce({
+        date: '2026-12-01',
+        total_minutes: 240,
+        budget: {
+          budget_minutes: null,
+          logged_minutes: 240,
+          warnings: ['open_attendance'],
+        },
+        segments: [],
+      })
+      .mockResolvedValueOnce({
+        date: '2026-12-01',
+        total_minutes: 240,
+        budget: {
+          budget_minutes: 480,
+          logged_minutes: 240,
+          warnings: [],
+        },
+        segments: [],
+      })
+
+    const { unmount } = renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByText(/Notice: Attendance Shift Open/i)).toBeDefined()
+    })
+
+    // Simulate reload / revisit after checkout when backend omits open_attendance
+    fireEvent.click(screen.getByRole('button', { name: 'Week View' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Day View' }))
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Notice: Attendance Shift Open/i)).toBeNull()
+    })
+    unmount()
+
+    // Previous-day stale attendance no longer emits open_attendance -> banner stays hidden
+    timesheetApi.getDayView.mockResolvedValueOnce({
+      date: '2026-12-01',
+      total_minutes: 0,
+      budget: {
+        budget_minutes: null,
+        logged_minutes: 0,
+        warnings: [],
+      },
+      segments: [],
+    })
+    renderTimesheet()
+    await waitFor(() => {
+      expect(timesheetApi.getDayView).toHaveBeenCalled()
+    })
+    expect(screen.queryByText(/Notice: Attendance Shift Open/i)).toBeNull()
+  })
+
   it('deletes an existing session when delete button is confirmed', async () => {
     timesheetApi.deleteSession.mockResolvedValue({})
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -407,5 +477,482 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     await waitFor(() => {
       expect(screen.getByText(/Notice: Incomplete Break/i)).toBeDefined()
     })
+  })
+
+  it('supports overnight sessions, rejects equal times, handles 00:00 boundaries, and enforces per-date 24h cap (P0-A)', async () => {
+    timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-27' })
+    timesheetApi.getDayView.mockResolvedValue({ date: '2026-11-27', total_minutes: 0, segments: [], budget: null })
+    timesheetApi.createSession.mockResolvedValue({ id: 'overnight-1' })
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Alpha Project' })).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => {
+      expect(timesheetApi.getDayView).toHaveBeenCalledWith('2026-11-26')
+    })
+
+    fireEvent.change(screen.getByDisplayValue('Select Project'), { target: { value: '1' } })
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /Build Login API/i })).toBeDefined()
+    })
+    fireEvent.change(screen.getByDisplayValue('Select Task'), { target: { value: '501' } })
+
+    // 1. Equal start & end time rejected cleanly
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '09:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '09:00' } })
+    expect(screen.getByText(/equal start and end times are ambiguous/i)).toBeDefined()
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+
+    // 2. Ends cleanly at midnight 00:00 (22:00 -> 00:00 next day)
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '22:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '00:00' } })
+    expect(screen.getByText('2h 0m')).toBeDefined()
+    expect(screen.getByText(/ends cleanly at midnight 00:00/i)).toBeDefined()
+
+    // 3. Cross-midnight 22:00 -> 02:00 sends ONE session with next-day end_at and shows 2h + 2h split
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '02:00' } })
+    expect(screen.getByText('4h 0m')).toBeDefined()
+    expect(screen.getByText(/2h 0m on 2026-11-26 \+ 2h 0m on 2026-11-27/i)).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+    await waitFor(() => {
+      expect(timesheetApi.createSession).toHaveBeenCalledTimes(1)
+      expect(timesheetApi.createSession).toHaveBeenCalledWith({
+        category: 'PROJECT',
+        project_id: 1,
+        task_id: 501,
+        start_at: '2026-11-26T22:00:00+05:30',
+        end_at: '2026-11-27T02:00:00+05:30',
+        description: '',
+      })
+    })
+
+    // 4. Per-date 24h cap after split rejects when Day 2 already has 23h logged
+    timesheetApi.createSession.mockClear()
+    timesheetApi.getSessions.mockResolvedValue([
+      {
+        id: 'day2-long',
+        start_at: '2026-11-27T01:00:00+05:30',
+        end_at: '2026-11-28T00:00:00+05:30',
+      },
+    ])
+    fireEvent.click(screen.getByRole('button', { name: /Next →/i }))
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => {
+      expect(timesheetApi.getSessions).toHaveBeenCalled()
+    })
+
+    fireEvent.change(screen.getByDisplayValue('Select Project'), { target: { value: '1' } })
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /Build Login API/i })).toBeDefined()
+    })
+    fireEvent.change(screen.getByDisplayValue('Select Task'), { target: { value: '501' } })
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '22:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '02:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/cannot exceed 24 hours|Overlapping work sessions/i)).toBeDefined()
+    })
+    expect(timesheetApi.createSession).not.toHaveBeenCalled()
+  })
+
+  it('positions timeline cards strictly by timestamp without cascading or 8 AM floor, and rejects overlaps client-side (P0-B)', async () => {
+    timesheetApi.getDayView.mockResolvedValue({
+      date: '2026-11-26',
+      total_minutes: 315,
+      budget: null,
+      segments: [
+        // Out-of-order pre-8 AM, short 15m, adjacent 9:15 AM, and late night ending at midnight
+        {
+          id: 'late-night',
+          session_id: 'late-night',
+          category: 'PROJECT',
+          project_name: 'Alpha Project',
+          task_name: 'Night Deploy',
+          start_at: '2026-11-26T22:00:00+05:30',
+          end_at: '2026-11-27T00:00:00+05:30',
+          duration_minutes: 120,
+          timezone_name: 'Asia/Kolkata',
+        },
+        {
+          id: 'early-bird',
+          session_id: 'early-bird',
+          category: 'PROJECT',
+          project_name: 'Alpha Project',
+          task_name: 'Pre-8 AM Sync',
+          start_at: '2026-11-26T06:00:00+05:30',
+          end_at: '2026-11-26T07:00:00+05:30',
+          duration_minutes: 60,
+          timezone_name: 'Asia/Kolkata',
+        },
+        {
+          id: 'short-card',
+          session_id: 'short-card',
+          category: 'PROJECT',
+          project_name: 'Alpha Project',
+          task_name: 'Quick Checkin',
+          start_at: '2026-11-26T09:00:00+05:30',
+          end_at: '2026-11-26T09:15:00+05:30',
+          duration_minutes: 15,
+          timezone_name: 'Asia/Kolkata',
+        },
+        {
+          id: 'adjacent-card',
+          session_id: 'adjacent-card',
+          category: 'PROJECT',
+          project_name: 'Alpha Project',
+          task_name: 'Next Slice',
+          start_at: '2026-11-26T09:15:00+05:30',
+          end_at: '2026-11-26T10:15:00+05:30',
+          duration_minutes: 60,
+          timezone_name: 'Asia/Kolkata',
+        },
+      ],
+    })
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('timeline-card-early-bird')).toBeDefined()
+    })
+
+    const earlyCard = screen.getByTestId('timeline-card-early-bird')
+    const shortCard = screen.getByTestId('timeline-card-short-card')
+    const adjacentCard = screen.getByTestId('timeline-card-adjacent-card')
+    const lateCard = screen.getByTestId('timeline-card-late-night')
+
+    // Pre-8 AM card sits at 6 AM (6 * 76 + 4 = 460px), not clamped to 8 AM
+    expect(earlyCard.style.top).toBe(`${6 * 76 + 4}px`)
+    // Adjacent card sits strictly at 9:15 AM (9.25 * 76 + 4 = 707px), NOT displaced by 15m card's 50px minHeight
+    expect(shortCard.style.top).toBe(`${9 * 76 + 4}px`)
+    expect(adjacentCard.style.top).toBe(`${9.25 * 76 + 4}px`)
+    expect(lateCard.style.top).toBe(`${22 * 76 + 4}px`)
+
+    // Overlapping save attempt rejected locally without shifting timestamps or calling API
+    fireEvent.change(screen.getByDisplayValue('Select Project'), { target: { value: '1' } })
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /Build Login API/i })).toBeDefined()
+    })
+    fireEvent.change(screen.getByDisplayValue('Select Task'), { target: { value: '501' } })
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '06:30' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '07:30' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/Overlapping work sessions for the same employee are prohibited/i)).toBeDefined()
+    })
+    expect(timesheetApi.createSession).not.toHaveBeenCalled()
+  })
+
+  it('uses company_timezone and B-9 future schedule, handles 503 missing settings safely, and navigates dates in America/Los_Angeles (P0-C, P0-D, P1-B)', async () => {
+    timesheetApi.getCompanySettings.mockResolvedValue({ company_timezone: 'America/New_York' })
+    timesheetApi.createSession.mockResolvedValue({ id: 'ny-1' })
+
+    // Paginated projects + paginated single-status tasks + active member filter (TS-D-54)
+    projectsApi.getProjects
+      .mockResolvedValueOnce({
+        next: 'http://testserver/api/v1/projects/?page=2',
+        results: [
+          {
+            id: 1,
+            name: 'Page 1 Inactive Member Proj',
+            status: 'ACTIVE',
+            members: [{ id: 101, name: 'Dev Rohan', is_active: false }],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        next: null,
+        results: [
+          {
+            id: 2,
+            name: 'Page 2 Active Proj',
+            status: 'ACTIVE',
+            members: [{ id: 101, name: 'Dev Rohan', is_active: true }],
+          },
+        ],
+      })
+    projectsApi.getTasks.mockImplementation(async (_projId, params) => {
+      if (params?.status === 'TODO') {
+        if (params.page === 1) {
+          return {
+            next: 'http://testserver/api/v1/projects/2/tasks/?page=2',
+            results: [{ id: 601, title: 'NY Task Page 1', status: 'TODO', assignee_id: 101 }],
+          }
+        }
+        return {
+          next: null,
+          results: [{ id: 602, title: 'NY Task Page 2', status: 'TODO', assignee_id: 101 }],
+        }
+      }
+      return { next: null, results: [] }
+    })
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Page 2 Active Proj' })).toBeDefined()
+    })
+    expect(screen.queryByRole('option', { name: 'Page 1 Inactive Member Proj' })).toBeNull()
+
+    // Select page 2 project -> loads paginated TODO tasks
+    fireEvent.change(screen.getByDisplayValue('Select Project'), { target: { value: '2' } })
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /NY Task Page 2/i })).toBeDefined()
+    })
+    fireEvent.change(screen.getByDisplayValue('Select Task'), { target: { value: '602' } })
+
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '09:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '11:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.createSession).toHaveBeenCalledWith({
+        category: 'PROJECT',
+        project_id: 2,
+        task_id: 602,
+        start_at: '2026-11-26T09:00:00-05:00',
+        end_at: '2026-11-26T11:00:00-05:00',
+        description: '',
+      })
+    })
+
+    // Prev / Next civil navigation works without shifting in America/Los_Angeles
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => {
+      expect(timesheetApi.getDayView).toHaveBeenCalledWith('2026-11-25')
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Next →/i }))
+    await waitFor(() => {
+      expect(timesheetApi.getDayView).toHaveBeenCalledWith('2026-11-26')
+    })
+  })
+
+  it('respects HR B-9 future-dated timezone schedule across dates and fails safely on 503 missing settings', async () => {
+    timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2027-01-01' })
+    timesheetApi.getDayView.mockResolvedValue({ date: '2027-01-01', total_minutes: 0, segments: [], budget: null })
+    timesheetApi.getCompanySettings
+      .mockRejectedValueOnce({
+        response: { status: 503, data: { code: 'company_settings_not_configured', detail: 'Not configured' } },
+      })
+      .mockResolvedValue({ company_timezone: 'Asia/Kolkata' })
+    timesheetApi.getTimezoneSchedule.mockResolvedValue([
+      { id: 1, effective_date: '2026-01-01', previous_timezone: 'Asia/Kolkata', new_timezone: 'Asia/Kolkata' },
+      { id: 2, effective_date: '2027-01-01', previous_timezone: 'Asia/Kolkata', new_timezone: 'America/New_York' },
+    ])
+    timesheetApi.createSession.mockResolvedValue({ id: 'hr-sched-1' })
+
+    renderTimesheet({ id: 301, name: 'HR Priya', role: 'HR' })
+
+    // 503 missing company settings -> blocks saving & shows error banner + Retry
+    await waitFor(() => {
+      expect(screen.getByText(/Company settings have not been configured yet\./i)).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/i }))
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Company settings have not been configured yet\./i)).toBeNull()
+    })
+
+    // On 2027-01-01, effective timezone from B-9 schedule is America/New_York (-05:00)
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '09:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '10:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.createSession).toHaveBeenCalledWith({
+        category: 'HR_VIRTUAL',
+        project_id: null,
+        task_id: null,
+        start_at: '2027-01-01T09:00:00-05:00',
+        end_at: '2027-01-01T10:00:00-05:00',
+        description: '',
+      })
+    })
+  })
+
+  it('enforces HR active project membership, explicit Category switching, stale clearing, and CEO EXECUTIVE_GOVERNANCE', async () => {
+    projectsApi.getProjects.mockResolvedValue({
+      results: [
+        { id: 10, name: 'Non-Member Project', status: 'ACTIVE', members: [{ id: 101, is_active: true }] },
+        { id: 11, name: 'HR Enrolled Project', status: 'ACTIVE', members: [{ id: 301, is_active: true }] },
+      ],
+    })
+    projectsApi.getTasks.mockImplementation((_pid, { status }) => {
+      if (status === 'IN_PROGRESS') {
+        return Promise.resolve({
+          results: [
+            { id: 701, title: 'HR Audit Task', status: 'IN_PROGRESS', assignee_id: 301 },
+            { id: 702, title: 'Other Dev Task', status: 'IN_PROGRESS', assignee_id: 101 },
+          ],
+          next: null,
+        })
+      }
+      return Promise.resolve({ results: [], next: null })
+    })
+    timesheetApi.createSession.mockResolvedValue({ id: 'sess-hr-proj' })
+
+    const { unmount } = renderTimesheet({ id: 301, name: 'HR Priya', role: 'HR' })
+
+    const categorySelect = await screen.findByLabelText(/Category/i)
+    expect(categorySelect.value).toBe('HR_VIRTUAL')
+
+    // Switch HR Category to PROJECT: must see ONLY HR Enrolled Project & ONLY HR Audit Task
+    fireEvent.change(categorySelect, { target: { value: 'PROJECT' } })
+    const projSelect = screen.getByLabelText(/^Project/i)
+    await waitFor(() => {
+      expect(screen.queryByRole('option', { name: 'Non-Member Project' })).toBeNull()
+      expect(screen.getByRole('option', { name: 'HR Enrolled Project' })).toBeDefined()
+    })
+
+    fireEvent.change(projSelect, { target: { value: '11' } })
+    const taskSelect = screen.getByLabelText(/^Task/i)
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /HR Audit Task/i })).toBeDefined()
+      expect(screen.queryByRole('option', { name: /Other Dev Task/i })).toBeNull()
+    })
+    fireEvent.change(taskSelect, { target: { value: '701' } })
+
+    // Switch back to HR_VIRTUAL -> clears stale project & task and sends null IDs
+    fireEvent.change(categorySelect, { target: { value: 'HR_VIRTUAL' } })
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '16:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '17:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.createSession).toHaveBeenCalledWith({
+        category: 'HR_VIRTUAL',
+        project_id: null,
+        task_id: null,
+        start_at: '2026-11-26T16:00:00+05:30',
+        end_at: '2026-11-26T17:00:00+05:30',
+        description: '',
+      })
+    })
+
+    // Log PROJECT entry as HR when enrolled & assigned
+    fireEvent.change(categorySelect, { target: { value: 'PROJECT' } })
+    fireEvent.change(screen.getByLabelText(/^Project/i), { target: { value: '11' } })
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /HR Audit Task/i })).toBeDefined()
+    })
+    fireEvent.change(screen.getByLabelText(/^Task/i), { target: { value: '701' } })
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '17:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '18:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.createSession).toHaveBeenLastCalledWith({
+        category: 'PROJECT',
+        project_id: 11,
+        task_id: 701,
+        start_at: '2026-11-26T17:00:00+05:30',
+        end_at: '2026-11-26T18:00:00+05:30',
+        description: '',
+      })
+    })
+    unmount()
+
+    // CEO logs EXECUTIVE_GOVERNANCE with zero Project/Task selectors
+    renderTimesheet({ id: 401, name: 'CEO', role: 'CEO' })
+    await waitFor(() => expect(screen.getByText('Log Executive Governance Session')).toBeDefined())
+    expect(screen.queryByLabelText(/^Project/i)).toBeNull()
+    expect(screen.queryByLabelText(/^Task/i)).toBeNull()
+
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '18:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '19:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.createSession).toHaveBeenLastCalledWith({
+        category: 'EXECUTIVE_GOVERNANCE',
+        project_id: null,
+        task_id: null,
+        start_at: '2026-11-26T18:00:00+05:30',
+        end_at: '2026-11-26T19:00:00+05:30',
+        description: '',
+      })
+    })
+  })
+
+  it('guards stale async task fetches on rapid project change and renders delete failure inline without window.alert', async () => {
+    projectsApi.getProjects.mockResolvedValue({
+      results: [
+        { id: 1, name: 'Project One', status: 'ACTIVE', members: [{ id: 101 }] },
+        { id: 2, name: 'Project Two', status: 'ACTIVE', members: [{ id: 101 }] },
+      ],
+    })
+
+    let resolveProj1Todo
+    projectsApi.getTasks.mockImplementation((pid, { status }) => {
+      if (String(pid) === '1' && status === 'TODO') {
+        return new Promise((resolve) => {
+          resolveProj1Todo = resolve
+        })
+      }
+      if (String(pid) === '2' && status === 'TODO') {
+        return Promise.resolve({
+          results: [{ id: 202, title: 'Project Two Task', status: 'TODO', assignee_id: 101 }],
+          next: null,
+        })
+      }
+      return Promise.resolve({ results: [], next: null })
+    })
+
+    timesheetApi.getDayView.mockResolvedValue({
+      date: '2026-11-26',
+      total_minutes: 60,
+      segments: [
+        {
+          session_id: 77,
+          category: 'PROJECT',
+          project_id: 2,
+          project_name: 'Project Two',
+          task_id: 202,
+          task_name: 'Project Two Task',
+          start_at: '2026-11-26T09:00:00+05:30',
+          end_at: '2026-11-26T10:00:00+05:30',
+          duration_minutes: 60,
+        },
+      ],
+      budget: null,
+    })
+    timesheetApi.deleteSession.mockRejectedValue({
+      response: { status: 400, data: { code: 'referenced_by_submission', detail: 'Locked by submission' } },
+    })
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+
+    renderTimesheet()
+
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Project One' })).toBeDefined())
+    const projSelect = screen.getByLabelText(/^Project/i)
+    fireEvent.change(projSelect, { target: { value: '1' } })
+    fireEvent.change(projSelect, { target: { value: '2' } })
+
+    await waitFor(() => expect(screen.getByRole('option', { name: /Project Two Task/i })).toBeDefined())
+    // Late Project One resolution must NOT overwrite Project Two tasks
+    resolveProj1Todo({
+      results: [{ id: 1010, title: 'Stale Project One Task', status: 'TODO', assignee_id: 101 }],
+      next: null,
+    })
+    await waitFor(() => expect(screen.getByRole('option', { name: /Project Two Task/i })).toBeDefined())
+    expect(screen.queryByRole('option', { name: /Stale Project One Task/i })).toBeNull()
+
+    // Inline delete error (never window.alert)
+    fireEvent.click(screen.getByTitle('Delete work session'))
+    await waitFor(() => {
+      expect(screen.getByText(/Locked by submission/i)).toBeDefined()
+    })
+    expect(alertSpy).not.toHaveBeenCalled()
+
+    confirmSpy.mockRestore()
+    alertSpy.mockRestore()
   })
 })

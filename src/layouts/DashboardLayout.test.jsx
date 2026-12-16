@@ -11,19 +11,25 @@ vi.mock('react-router-dom', () => ({
   useLocation: () => ({ pathname: '/dashboard' }),
 }))
 
+const markAsReadMock = vi.fn()
+const toggleUnreadOnlyMock = vi.fn()
+let mockedNotifications = []
+
 vi.mock('../hooks/useNotifications.js', () => ({
   default: () => ({
-    notifications: [],
+    notifications: mockedNotifications,
     unreadCount: 2,
     loading: false,
     error: null,
     isMarkingAllRead: false,
-    markAsRead: vi.fn(),
+    markAsRead: markAsReadMock,
     markAllAsRead: vi.fn(),
     removeNotification: vi.fn(),
     deletingNotificationId: null,
     clearAll: vi.fn(),
     isClearingAll: false,
+    unreadOnly: false,
+    toggleUnreadOnly: toggleUnreadOnlyMock,
   }),
 }))
 
@@ -32,7 +38,12 @@ function renderLayout(role) {
 }
 
 describe('DashboardLayout announcement topbar control', () => {
-  beforeEach(() => navigate.mockClear())
+  beforeEach(() => {
+    navigate.mockClear()
+    markAsReadMock.mockClear()
+    toggleUnreadOnlyMock.mockClear()
+    mockedNotifications = []
+  })
   afterEach(() => cleanup())
 
   it.each(['CEO', 'HR'])('%s sees the announcement icon and can navigate', (role) => {
@@ -56,5 +67,26 @@ describe('DashboardLayout announcement topbar control', () => {
     expect(screen.getByText('2')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
     expect(screen.getByText('Notifications')).toBeTruthy()
+  })
+
+  it('navigates and marks notification read on click inside dropdown', () => {
+    mockedNotifications = [
+      {
+        id: 101,
+        title: 'Urgent Blocker',
+        message: 'Check HR Ops blocker',
+        verb: 'HR_BLOCKER_REPORTED',
+        related_object_type: 'hr_blocker',
+        is_read: false,
+        created_at: '2026-12-01T10:00:00Z',
+      },
+    ]
+    renderLayout('CEO')
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    expect(screen.getByText('URGENT')).toBeTruthy()
+    fireEvent.click(screen.getByText('Urgent Blocker'))
+    expect(markAsReadMock).toHaveBeenCalledWith(101)
+    expect(navigate).toHaveBeenCalledWith('/dashboard/ceo')
+    expect(screen.queryByText('Urgent Blocker')).toBeNull()
   })
 })

@@ -25,6 +25,7 @@ const HolidayManagement = lazy(() => import('../pages/attendance/HolidayManageme
 const CorrectionRequests = lazy(() => import('../pages/attendance/CorrectionRequests.jsx'))
 
 const WorkUpdate = lazy(() => import('../pages/workupdate/WorkUpdate.jsx'))
+const MyCancellationRequests = lazy(() => import('../pages/cancellations/MyCancellationRequests.jsx'))
 const Recruitment = lazy(() => import('../pages/recruitment/Recruitment.jsx'))
 
 const LeaveEntry = lazy(() => import('../pages/leave/LeaveEntry.jsx'))
@@ -256,6 +257,15 @@ function AppRoutes() {
           element={
             <ProtectedRoute allowedRoles={['HR']}>
               <WorkUpdate />
+            </ProtectedRoute>
+          }
+        />
+
+        <Route
+          path="/cancellations/mine"
+          element={
+            <ProtectedRoute>
+              <MyCancellationRequests />
             </ProtectedRoute>
           }
         />

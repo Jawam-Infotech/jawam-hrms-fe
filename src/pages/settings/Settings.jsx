@@ -3,6 +3,7 @@ import DashboardLayout from '../../layouts/DashboardLayout.jsx'
 import { UserContext } from '../../context/UserContext.jsx'
 import getPermissions from '../../utils/getPermissions.js'
 import MasterData from '../../components/settings/MasterDataModal.jsx'
+import CompanySettingsSection from '../../components/settings/CompanySettingsSection.jsx'
 import ChangePasswordAccordion from '../../components/profile/ChangePasswordAccordion.jsx'
 import useProfile from '../../hooks/useProfile.js'
 
@@ -21,7 +22,7 @@ function Settings() {
     setIsPasswordAccordionOpen,
     updatePasswordField,
     submitPasswordChange,
-  } = useProfile(user.id)
+  } = useProfile(user?.id)
 
   return (
     <DashboardLayout>
@@ -36,6 +37,9 @@ function Settings() {
             Manage your account settings and company configuration.
           </p>
         </div>
+
+        {/* Company Settings & Timezone Schedule */}
+        <CompanySettingsSection user={user} />
 
         {/* Change Password */}
         <ChangePasswordAccordion

@@ -295,6 +295,10 @@ export const PROJECT_REQUEST_ENDPOINTS = {
   withdraw: (id) => `project-requests/${id}/withdraw/`,
   returnForClarification: (id) => `project-requests/${id}/return/`,
   resubmit: (id) => `project-requests/${id}/resubmit/`,
+  attachments: (id) => `project-requests/${id}/attachments/`,
+  attachmentDelete: (attachmentId) => `project-requests/attachments/${attachmentId}/`,
+  attachmentDownload: (attachmentId) => `project-requests/attachments/${attachmentId}/download/`,
+  events: (id) => `project-requests/${id}/events/`,
 }
 
 export const TIMESHEET_ENDPOINTS = {
@@ -321,7 +325,6 @@ export const TIMESHEET_ENDPOINTS = {
   correctionById: (id) => `timesheet/corrections/${id}/`,
   correctionDecision: (id) => `timesheet/corrections/${id}/decision/`,
   correctionWithdraw: (id) => `timesheet/corrections/${id}/withdraw/`,
-  discrepancies: 'timesheet/discrepancies/',
   discrepancyFlags: 'timesheet/discrepancy-flags/',
   reconciliations: 'timesheet/reconciliations/',
   reconciliationDecision: (id) => `timesheet/reconciliations/${id}/decision/`,
@@ -352,6 +355,11 @@ export const HR_OPS_ENDPOINTS = {
   directives: 'hr-ops/directives/',
   directiveById: (id) => `hr-ops/directives/${id}/`,
   directiveAction: (id, action) => `hr-ops/directives/${id}/${action}/`,
+  cancellationsMine: 'hr-ops/cancellations/mine/',
+  cancellationDecide: (id) => `hr-ops/cancellations/${id}/decide/`,
+  cancellationWithdraw: (id) => `hr-ops/cancellations/${id}/withdraw/`,
+  completionDecide: (id) => `hr-ops/completions/${id}/decide/`,
+  clarificationRespond: (id) => `hr-ops/clarifications/${id}/respond/`,
   completionEvidence: (completionId) => `hr-ops/completions/${completionId}/evidence/`,
   evidenceDownload: (evidenceId) => `hr-ops/evidence/${evidenceId}/download/`,
   ceoWorkload: 'hr-ops/ceo/workload/',

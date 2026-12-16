@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState, useCallback } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import DashboardLayout from '../../layouts/DashboardLayout'
 import { UserContext } from '../../context/UserContext.jsx'
 
@@ -9,6 +9,7 @@ import CEOProjectsView from '../../components/projects/views/CEOProjectsView.jsx
 
 import ProjectCreateModal from '../../components/projects/modals/ProjectCreateModal.jsx'
 import TLProjectRequestModal from '../../components/projects/modals/TLProjectRequestModal.jsx'
+import ProjectRequestDetailModal from '../../components/projects/modals/ProjectRequestDetailModal.jsx'
 import TaskWorkUpdateModal from '../../components/projects/modals/TaskWorkUpdateModal.jsx'
 import TaskApprovalModal from '../../components/projects/modals/TaskApprovalModal.jsx'
 import ProjectClosureModal from '../../components/projects/modals/ProjectClosureModal.jsx'
@@ -17,6 +18,8 @@ import TaskDetailModal from '../../components/projects/modals/TaskDetailModal.js
 
 import { projectsApi } from '../../services/api/index.js'
 import formatApiError from '../../utils/formatApiError.js'
+import { extractApiErrorInfo } from '../../utils/timesheetUtils.js'
+import { canAccessProjectRequests, isOwnProjectRequest } from '../../utils/projectRequestUtils.js'
 import downloadDeliverable from '../../utils/downloadDeliverable.js'
 import { dispatchProjectNotification } from '../../utils/projectNotificationService.js'
 import { changeRejectedMessage, completionRejectedMessage } from '../../utils/projectMessages.js'
@@ -44,6 +47,21 @@ function toChangeReview(item) {
       can_decide: changeId !== null && projectId !== null,
     },
   }
+}
+
+async function fetchAllProjectPages(fetcher, initialParams = {}) {
+  let page = 1
+  let results = []
+  while (true) {
+    const res = await fetcher({ ...initialParams, page, page_size: 100 })
+    const data = res?.data ?? res
+    if (Array.isArray(data)) return data
+    const items = data?.results || []
+    results = results.concat(items)
+    if (!data?.next || results.length >= (data?.count || 0) || items.length === 0) break
+    page += 1
+  }
+  return results
 }
 
 function Projects() {
@@ -75,7 +93,31 @@ function Projects() {
 
   const [isTLRequestModalOpen, setIsTLRequestModalOpen] = useState(false)
   const [editingRequest, setEditingRequest] = useState(null)
+  const [activeDetailRequest, setActiveDetailRequest] = useState(null)
+  const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const [projectRequests, setProjectRequests] = useState([])
+  const [isProjectRequestsLoading, setIsProjectRequestsLoading] = useState(false)
+  const [projectRequestsError, setProjectRequestsError] = useState(null)
+  const [requestActionError, setRequestActionError] = useState(null)
+  const tlRequestInFlightRef = useRef(false)
+  const projectRequestsRetryInFlightRef = useRef(false)
+  const projectRequestsSeqRef = useRef(0)
+  const isMountedRef = useRef(true)
+  const canViewProjectRequests = canAccessProjectRequests(currentUser?.role)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      projectRequestsSeqRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      projectRequestsSeqRef.current += 1
+    }
+  }, [canViewProjectRequests, currentUser?.id, currentUser?.role])
 
   const [activeUpdateTask, setActiveUpdateTask] = useState(null)
   const [activeDetailTask, setActiveDetailTask] = useState(null)
@@ -85,32 +127,42 @@ function Projects() {
   const [isModalSubmitting, setIsModalSubmitting] = useState(false)
   const [modalActionError, setModalActionError] = useState(null)
 
+  const runProjectRequestsFetch = useCallback(async () => {
+    if (!canViewProjectRequests) {
+      projectRequestsSeqRef.current += 1
+      if (isMountedRef.current) {
+        setProjectRequests([])
+        setProjectRequestsError(null)
+      }
+      return
+    }
+
+    const requestSeq = ++projectRequestsSeqRef.current
+
+    try {
+      const rItems = await fetchAllProjectPages((params) => projectsApi.getProjectRequests(params))
+      if (!isMountedRef.current || requestSeq !== projectRequestsSeqRef.current) return
+      const normalized = Array.isArray(rItems) ? rItems : (rItems?.results || [])
+      setProjectRequests(normalized)
+      setProjectRequestsError(null)
+    } catch (err) {
+      if (!isMountedRef.current || requestSeq !== projectRequestsSeqRef.current) return
+      console.warn('Could not load project creation requests:', err)
+      const info = extractApiErrorInfo(err, 'Failed to load project creation requests.')
+      setProjectRequestsError(info.message)
+    }
+  }, [canViewProjectRequests])
+
   // Fetch projects list (E01 GET), approval queue (E35 GET), and project requests
   const fetchProjectsData = useCallback(async () => {
     setIsLoading(true)
     setError(null)
 
-    // Helper to fetch all pages for listing endpoints
-    const fetchAllPages = async (fetcher, initialParams = {}) => {
-      let page = 1
-      let results = []
-      while (true) {
-        const res = await fetcher({ ...initialParams, page, page_size: 100 })
-        const data = res?.data ?? res
-        if (Array.isArray(data)) return data
-        const items = data?.results || []
-        results = results.concat(items)
-        if (!data?.next || results.length >= (data?.count || 0) || items.length === 0) break
-        page += 1
-      }
-      return results
-    }
-
     try {
-      const [projectsRes, queueRes, requestsRes] = await Promise.allSettled([
+      void runProjectRequestsFetch()
+      const [projectsRes, queueRes] = await Promise.allSettled([
         projectsApi.getProjects({ page: currentPage, page_size: pageSize }),
-        fetchAllPages((params) => projectsApi.getApprovalQueue(params)),
-        fetchAllPages((params) => projectsApi.getProjectRequests(params)),
+        fetchAllProjectPages((params) => projectsApi.getApprovalQueue(params)),
       ])
 
       if (projectsRes.status === 'fulfilled') {
@@ -119,8 +171,8 @@ function Projects() {
 
         // Concurrently fetch tasks and members for each project so task metrics and PM roles are populated
         const [tasksResults, membersResults] = await Promise.all([
-          Promise.allSettled(rawList.map((p) => fetchAllPages((params) => projectsApi.getTasks(p.id, params)))),
-          Promise.allSettled(rawList.map((p) => fetchAllPages((params) => projectsApi.getMembers(p.id, { ...params, include_inactive: false })))),
+          Promise.allSettled(rawList.map((p) => fetchAllProjectPages((params) => projectsApi.getTasks(p.id, params)))),
+          Promise.allSettled(rawList.map((p) => fetchAllProjectPages((params) => projectsApi.getMembers(p.id, { ...params, include_inactive: false })))),
         ])
 
         const projectsWithDetails = rawList.map((p, idx) => {
@@ -173,19 +225,27 @@ function Projects() {
         setError(queueErrMsg)
       }
 
-      if (requestsRes.status === 'fulfilled') {
-        const rItems = Array.isArray(requestsRes.value) ? requestsRes.value : (requestsRes.value?.results || [])
-        setProjectRequests(rItems)
-      } else {
-        console.warn('Could not load project creation requests:', requestsRes.reason)
-        setProjectRequests([])
-      }
     } catch (err) {
       setError(formatApiError(err, 'Failed to load projects workspace'))
     } finally {
       setIsLoading(false)
     }
-  }, [currentPage, pageSize])
+  }, [currentPage, pageSize, runProjectRequestsFetch])
+
+  const handleRetryProjectRequests = useCallback(async () => {
+    if (!canViewProjectRequests || projectRequestsRetryInFlightRef.current) return
+    projectRequestsRetryInFlightRef.current = true
+    setIsProjectRequestsLoading(true)
+
+    try {
+      await runProjectRequestsFetch()
+    } finally {
+      projectRequestsRetryInFlightRef.current = false
+      if (isMountedRef.current) {
+        setIsProjectRequestsLoading(false)
+      }
+    }
+  }, [canViewProjectRequests, runProjectRequestsFetch])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -194,6 +254,11 @@ function Projects() {
       void refreshUser()
     }
   }, [fetchProjectsData, refreshUser])
+
+  const ownTlProjectRequests = useMemo(() => {
+    if (currentUser?.role !== 'TL') return []
+    return (projectRequests || []).filter((req) => isOwnProjectRequest(req, currentUser))
+  }, [projectRequests, currentUser])
 
   // Enriched projects adapting real backend serializer fields with safe fallbacks
   const enrichedProjects = useMemo(() => {
@@ -407,8 +472,11 @@ function Projects() {
 
   // TL submits or resubmits a project creation request via real backend API
   const handleTLSubmitRequest = async (requestData) => {
+    if (currentUser?.role !== 'TL' || tlRequestInFlightRef.current) return
+    tlRequestInFlightRef.current = true
     setIsCreatingProject(true)
     setCreateError(null)
+    setRequestActionError(null)
 
     try {
       const payload = {
@@ -420,8 +488,13 @@ function Projects() {
       }
 
       if (requestData.requestId) {
-        // Resubmit returned request via dedicated POST /project-requests/:id/resubmit/
-        await projectsApi.resubmitProjectRequest(requestData.requestId, payload)
+        // Resubmit clarifying request via dedicated POST /project-requests/:id/resubmit/
+        const res = await projectsApi.resubmitProjectRequest(requestData.requestId, payload)
+        const updatedReq = res?.data ?? res
+        if (updatedReq && activeDetailRequest?.id === requestData.requestId) {
+          setActiveDetailRequest(updatedReq)
+        }
+        setDetailRefreshKey((k) => k + 1)
         dispatchProjectNotification({
           title: '📋 Project Request Resubmitted',
           message: `Your updated proposal for "${requestData.name}" has been resubmitted for CEO review.`,
@@ -445,16 +518,53 @@ function Projects() {
       setEditingRequest(null)
       await fetchProjectsData()
     } catch (err) {
-      setCreateError(formatApiError(err, 'Failed to submit project creation request.'))
+      const info = extractApiErrorInfo(err, 'Failed to submit project creation request.')
+      setCreateError(info.message)
+      if (info.status === 403 || info.status === 404 || info.status === 409) {
+        await fetchProjectsData()
+      }
     } finally {
+      tlRequestInFlightRef.current = false
       setIsCreatingProject(false)
     }
   }
 
-  // CEO approves TL project request via real backend API (/project-requests/:id/approve/)
+  // TL edits undecided/clarifying project request via partial PATCH /project-requests/{id}/
+  const handleTLSaveEditRequest = async (requestId, patchPayload) => {
+    if (currentUser?.role !== 'TL' || tlRequestInFlightRef.current || !requestId) return
+    tlRequestInFlightRef.current = true
+    setIsCreatingProject(true)
+    setCreateError(null)
+    setRequestActionError(null)
+
+    try {
+      const res = await projectsApi.updateProjectRequest(requestId, patchPayload)
+      const updatedReq = res?.data ?? res
+      if (updatedReq && activeDetailRequest?.id === requestId) {
+        setActiveDetailRequest(updatedReq)
+      }
+      setDetailRefreshKey((k) => k + 1)
+      setIsTLRequestModalOpen(false)
+      setEditingRequest(null)
+      await fetchProjectsData()
+    } catch (err) {
+      const info = extractApiErrorInfo(err, 'Failed to update project request.')
+      setCreateError(info.message)
+      if (info.status === 403 || info.status === 404 || info.status === 409) {
+        await fetchProjectsData()
+      }
+    } finally {
+      tlRequestInFlightRef.current = false
+      setIsCreatingProject(false)
+    }
+  }
+
+  // CEO approves TL project request via real backend API (/project-requests/:id/approve/, no body)
   const handleApproveProjectRequest = async (requestId) => {
+    setRequestActionError(null)
     try {
       await projectsApi.approveProjectRequest(requestId)
+      setDetailRefreshKey((k) => k + 1)
       dispatchProjectNotification({
         title: '🎉 Project Request Approved',
         message: 'The project request was approved by CEO and initialized in the workspace.',
@@ -464,34 +574,48 @@ function Projects() {
       })
       await fetchProjectsData()
     } catch (err) {
-      alert(formatApiError(err, 'Failed to approve project creation request.'))
+      const info = extractApiErrorInfo(err, 'Failed to approve project creation request.')
+      if (info.status === 403 || info.status === 404 || info.status === 409) {
+        await fetchProjectsData()
+      }
+      throw err
     }
   }
 
   // CEO rejects TL project request via real backend API (/project-requests/:id/reject/)
   const handleRejectProjectRequest = async (requestId, reason) => {
+    setRequestActionError(null)
     try {
-      await projectsApi.rejectProjectRequest(requestId, reason)
+      const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
+      await projectsApi.rejectProjectRequest(requestId, trimmedReason)
+      setDetailRefreshKey((k) => k + 1)
       dispatchProjectNotification({
         title: '❌ Project Request Declined',
-        message: `Project proposal was declined by CEO: "${reason}".`,
+        message: `Project proposal was declined by CEO: "${trimmedReason}".`,
         type: 'warning',
         targetRole: 'TL',
         link: '/projects',
       })
       await fetchProjectsData()
     } catch (err) {
-      alert(formatApiError(err, 'Failed to reject project creation request.'))
+      const info = extractApiErrorInfo(err, 'Failed to reject project creation request.')
+      if (info.status === 403 || info.status === 404 || info.status === 409) {
+        await fetchProjectsData()
+      }
+      throw err
     }
   }
 
   // CEO returns request for clarification (/project-requests/:id/return/)
   const handleReturnProjectRequest = async (requestId, reasonOrPayload) => {
+    setRequestActionError(null)
     try {
-      const note = typeof reasonOrPayload === 'string'
+      const rawNote = typeof reasonOrPayload === 'string'
         ? reasonOrPayload
-        : (reasonOrPayload?.note || reasonOrPayload?.reason || '')
+        : (reasonOrPayload?.note ?? reasonOrPayload?.reason ?? '')
+      const note = typeof rawNote === 'string' ? rawNote.trim() : ''
       await projectsApi.returnProjectRequest(requestId, { note })
+      setDetailRefreshKey((k) => k + 1)
       dispatchProjectNotification({
         title: '⚠️ Project Request Clarification Required',
         message: `CEO returned your proposal for clarification: "${note}".`,
@@ -501,17 +625,34 @@ function Projects() {
       })
       await fetchProjectsData()
     } catch (err) {
-      alert(formatApiError(err, 'Failed to return project creation request for clarification.'))
+      const info = extractApiErrorInfo(err, 'Failed to return project creation request for clarification.')
+      if (info.status === 403 || info.status === 404 || info.status === 409) {
+        await fetchProjectsData()
+      }
+      throw err
     }
   }
 
-  // TL withdraws their own request (/project-requests/:id/withdraw/)
-  const handleWithdrawRequest = async (requestId, reason = 'Withdrawn by requester') => {
+  // TL withdraws their own request (/project-requests/:id/withdraw/, no body)
+  const handleWithdrawRequest = async (requestId, { rethrow = false } = {}) => {
+    if (currentUser?.role !== 'TL' || tlRequestInFlightRef.current || !requestId) return
+    tlRequestInFlightRef.current = true
+    setRequestActionError(null)
     try {
-      await projectsApi.withdrawProjectRequest(requestId, reason)
+      await projectsApi.withdrawProjectRequest(requestId)
+      setDetailRefreshKey((k) => k + 1)
       await fetchProjectsData()
     } catch (err) {
-      alert(formatApiError(err, 'Failed to withdraw project creation request.'))
+      const info = extractApiErrorInfo(err, 'Failed to withdraw project creation request.')
+      if (!rethrow) {
+        setRequestActionError(info.message)
+      }
+      if (info.status === 403 || info.status === 404 || info.status === 409) {
+        await fetchProjectsData()
+      }
+      if (rethrow) throw err
+    } finally {
+      tlRequestInFlightRef.current = false
     }
   }
 
@@ -800,6 +941,43 @@ function Projects() {
         </div>
       )}
 
+      {/* Project Request Loading Error Banner (TL & CEO only) */}
+      {!isLoading && canViewProjectRequests && projectRequestsError && (
+        <div
+          className="mb-4 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3"
+          role="alert"
+          data-testid="project-requests-load-error"
+        >
+          <div>
+            <p className="font-bold">Unable to load project creation requests</p>
+            <p className="mt-0.5 text-amber-800">{projectRequestsError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={handleRetryProjectRequests}
+            disabled={isProjectRequestsLoading}
+            className="rounded-full bg-amber-700 px-4 py-1.5 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+          >
+            {isProjectRequestsLoading ? 'Retrying...' : 'Retry Project Requests'}
+          </button>
+        </div>
+      )}
+
+      {/* Project Request Error Banner */}
+      {requestActionError && canViewProjectRequests && (
+        <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-semibold text-red-700 flex items-center justify-between" role="alert">
+          <span>{requestActionError}</span>
+          <button
+            type="button"
+            onClick={() => setRequestActionError(null)}
+            className="ml-3 rounded-full px-2 py-0.5 text-red-700 hover:bg-red-100"
+            aria-label="Dismiss error"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* 1. EMPLOYEE DASHBOARD VIEW */}
       {!isLoading && currentUser.role === 'EMPLOYEE' && (
         <EmployeeProjectsView
@@ -817,7 +995,8 @@ function Projects() {
           teamReviews={teamReviews}
           tcrReviews={tlTcrReviews}
           myTasks={myTasks}
-          tlProjectRequests={projectRequests}
+          tlProjectRequests={ownTlProjectRequests}
+          currentUser={currentUser}
           onOpenUpdateModal={(t) => setActiveUpdateTask(t)}
           onOpenDetailModal={(t) => setActiveDetailTask(t)}
           onOpenApprovalModal={(t) => setActiveApprovalTask(t)}
@@ -825,7 +1004,12 @@ function Projects() {
           onOpenRequestModal={(req) => {
             setEditingRequest(req || null)
             setCreateError(null)
+            setRequestActionError(null)
             setIsTLRequestModalOpen(true)
+          }}
+          onOpenRequestDetail={(req) => {
+            setRequestActionError(null)
+            setActiveDetailRequest(req || null)
           }}
           onWithdrawRequest={handleWithdrawRequest}
         />
@@ -851,6 +1035,10 @@ function Projects() {
           onOpenApprovalModal={(t) => setActiveApprovalTask(t)}
           onOpenClosureModal={(p) => setActiveClosureProject(p)}
           onOpenChangeReviewModal={(t) => setActiveChangeReviewTask(t)}
+          onOpenRequestDetail={(req) => {
+            setRequestActionError(null)
+            setActiveDetailRequest(req || null)
+          }}
           onApproveProjectRequest={handleApproveProjectRequest}
           onRejectProjectRequest={handleRejectProjectRequest}
           onReturnProjectRequest={handleReturnProjectRequest}
@@ -902,18 +1090,47 @@ function Projects() {
       />
 
       {/* TL Project Creation Request Modal (TL only) */}
-      <TLProjectRequestModal
-        isOpen={isTLRequestModalOpen}
-        onClose={() => {
-          setIsTLRequestModalOpen(false)
-          setEditingRequest(null)
-          setCreateError(null)
-        }}
-        initialData={editingRequest}
-        onSubmitRequest={handleTLSubmitRequest}
-        isSubmitting={isCreatingProject}
-        apiError={createError}
-      />
+      {currentUser?.role === 'TL' && (
+        <TLProjectRequestModal
+          isOpen={isTLRequestModalOpen}
+          onClose={() => {
+            setIsTLRequestModalOpen(false)
+            setEditingRequest(null)
+            setCreateError(null)
+          }}
+          initialData={editingRequest}
+          onSubmitRequest={handleTLSubmitRequest}
+          onSaveEditRequest={handleTLSaveEditRequest}
+          isSubmitting={isCreatingProject}
+          apiError={createError}
+        />
+      )}
+
+      {/* Project Request Detail, Attachments & Immutable Event History Modal (TL own & CEO only) */}
+      {canViewProjectRequests && (
+        <ProjectRequestDetailModal
+          isOpen={Boolean(activeDetailRequest)}
+          request={activeDetailRequest}
+          currentUser={currentUser}
+          refreshKey={detailRefreshKey}
+          onClose={() => setActiveDetailRequest(null)}
+          onOpenEditModal={(req) => {
+            setEditingRequest(req)
+            setCreateError(null)
+            setIsTLRequestModalOpen(true)
+          }}
+          onResubmitRequest={async (reqId) => {
+            await projectsApi.resubmitProjectRequest(reqId)
+            setDetailRefreshKey((k) => k + 1)
+            await fetchProjectsData()
+          }}
+          onWithdrawRequest={(reqId) => handleWithdrawRequest(reqId, { rethrow: true })}
+          onApproveRequest={handleApproveProjectRequest}
+          onRejectRequest={handleRejectProjectRequest}
+          onReturnRequest={handleReturnProjectRequest}
+          onRequestMutated={fetchProjectsData}
+        />
+      )}
 
       <TaskWorkUpdateModal
         isOpen={Boolean(activeUpdateTask)}

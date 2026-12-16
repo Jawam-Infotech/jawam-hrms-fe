@@ -2,7 +2,12 @@ import { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, UserCheck, Users } from 'lucide-react'
 import { timesheetApi } from '../../services/api/index.js'
 import { getEmployees } from '../../services/api/employee.api.js'
-import { formatInstantTime, getTimesheetErrorMessage } from '../../utils/timesheetUtils.js'
+import {
+  COMPANY_TIMEZONE,
+  formatInstantTime,
+  getDateKeyInTimezone,
+  getTimesheetErrorMessage,
+} from '../../utils/timesheetUtils.js'
 
 /**
  * TimesheetGovernancePanel (H-07)
@@ -13,6 +18,7 @@ import { formatInstantTime, getTimesheetErrorMessage } from '../../utils/timeshe
  */
 export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }) {
   const [users, setUsers] = useState([])
+  const [usersLoadError, setUsersLoadError] = useState(null)
   const [designations, setDesignations] = useState([])
   const [isLoadingDesignations, setIsLoadingDesignations] = useState(false)
   const [designationsError, setDesignationsError] = useState(null)
@@ -60,15 +66,63 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
 
   useEffect(() => {
     let isMounted = true
-    getEmployees()
-      .then((res) => {
+
+    const loadAllEmployees = async () => {
+      if (isMounted) {
+        setUsersLoadError(null)
+      }
+      try {
+        const collected = []
+        const seenIds = new Set()
+        const seenNextUrls = new Set()
+        let page = 1
+
+        while (isMounted) {
+          const res = await getEmployees({ page, page_size: 100 })
+          if (!isMounted) return
+
+          const items = Array.isArray(res) ? res : (res?.results || res?.data || [])
+          let newRecordsCount = 0
+
+          for (const item of items) {
+            if (!item || typeof item !== 'object') continue
+            if (item.id != null) {
+              const key = String(item.id)
+              if (seenIds.has(key)) continue
+              seenIds.add(key)
+            }
+            collected.push(item)
+            newRecordsCount += 1
+          }
+
+          if (Array.isArray(res) || !res?.next || items.length === 0 || newRecordsCount === 0) {
+            break
+          }
+
+          if (typeof res.next === 'string') {
+            const nextKey = res.next.trim()
+            if (!nextKey || seenNextUrls.has(nextKey)) {
+              break
+            }
+            seenNextUrls.add(nextKey)
+          }
+
+          page += 1
+        }
+
+        if (isMounted) {
+          setUsers(collected)
+          setUsersLoadError(null)
+        }
+      } catch (err) {
         if (!isMounted) return
-        const list = Array.isArray(res) ? res : (res?.results || res?.data || [])
-        setUsers(list)
-      })
-      .catch((err) => {
         console.warn('Could not load employees for governance dropdowns:', err)
-      })
+        setUsers([])
+        setUsersLoadError('Could not load employees. Please refresh.')
+      }
+    }
+
+    loadAllEmployees()
     return () => {
       isMounted = false
     }
@@ -198,6 +252,11 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
       return
     }
 
+    if (!note) {
+      setResolveFeedback({ type: 'error', message: `Enter a non-empty resolution note for Flag #${flagId}.` })
+      return
+    }
+
     setResolvingFlagId(flagId)
     try {
       await timesheetApi.resolveMissingManagerFlag(flagId, {
@@ -216,19 +275,50 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
     }
   }
 
+  const handleSubjectEmployeeChange = (nextSubjectId) => {
+    setSubjectEmployeeId(nextSubjectId)
+    if (nextSubjectId && String(designeeId) === String(nextSubjectId)) {
+      setDesigneeId('')
+    }
+  }
+
   const managerCandidates = users.filter((u) => {
+    if (!u || typeof u !== 'object') return false
     const r = String(u.role || '').trim().toUpperCase()
-    return r === 'TL' || r === 'CEO' || r === ''
+    return r === 'TL' && u.is_active === true
   })
 
-  // Eligible designees exclude CEO and HR (neither can decide reconciliations directly)
+  const getManagerCandidatesForFlag = (flag) =>
+    managerCandidates.filter((u) => {
+      if (flag?.employee_id != null && u.id != null && String(u.id) === String(flag.employee_id)) {
+        return false
+      }
+      return true
+    })
+
+  // Eligible designees are TLs (without requiring is_active in the frontend filter), excluding the selected subject
   const designeeCandidates = users.filter((u) => {
+    if (!u || typeof u !== 'object') return false
     const r = String(u.role || '').trim().toUpperCase()
-    return r !== 'HR' && r !== 'CEO'
+    if (r !== 'TL') return false
+    if (subjectEmployeeId && u.id != null && String(u.id) === String(subjectEmployeeId)) {
+      return false
+    }
+    return true
   })
 
   return (
     <div className="space-y-6">
+      {usersLoadError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{usersLoadError}</span>
+        </div>
+      )}
+
       {/* Designation Management */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -284,7 +374,7 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
                 <select
                   aria-label="Subject Employee"
                   value={subjectEmployeeId}
-                  onChange={(e) => setSubjectEmployeeId(e.target.value)}
+                  onChange={(e) => handleSubjectEmployeeChange(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
                 >
                   <option value="">Select Employee</option>
@@ -415,9 +505,9 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
                       </p>
                       {(d.created_at || d.confirmed_at) && (
                         <p className="text-[11px] text-slate-500">
-                          {d.created_at && `Created: ${String(d.created_at).slice(0, 10)} ${formatInstantTime(d.created_at)}`}
+                          {d.created_at && `Created: ${getDateKeyInTimezone(d.created_at, COMPANY_TIMEZONE) || String(d.created_at).slice(0, 10)} ${formatInstantTime(d.created_at, COMPANY_TIMEZONE)}`}
                           {d.created_at && d.confirmed_at && ' • '}
-                          {d.confirmed_at && `Confirmed: ${String(d.confirmed_at).slice(0, 10)} ${formatInstantTime(d.confirmed_at)}`}
+                          {d.confirmed_at && `Confirmed: ${getDateKeyInTimezone(d.confirmed_at, COMPANY_TIMEZONE) || String(d.confirmed_at).slice(0, 10)} ${formatInstantTime(d.confirmed_at, COMPANY_TIMEZONE)}`}
                         </p>
                       )}
                     </div>
@@ -517,7 +607,7 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
                     </div>
                     {flag.detected_at && (
                       <span className="text-[11px] text-slate-500">
-                        Detected: {flag.detected_at.slice(0, 10)} {formatInstantTime(flag.detected_at)}
+                        Detected: {getDateKeyInTimezone(flag.detected_at, COMPANY_TIMEZONE) || flag.detected_at.slice(0, 10)} {formatInstantTime(flag.detected_at, COMPANY_TIMEZONE)}
                       </span>
                     )}
                   </div>
@@ -537,7 +627,7 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
                         className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
                       >
                         <option value="">Select New Manager</option>
-                        {managerCandidates.map((u) => (
+                        {getManagerCandidatesForFlag(flag).map((u) => (
                           <option key={u.id} value={u.id}>
                             {u.name || u.username || `Employee #${u.id}`} ({u.role || 'TL'})
                           </option>
@@ -545,7 +635,8 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
                       </select>
                       <input
                         type="text"
-                        placeholder="Resolution note..."
+                        aria-label={`Resolution note for flag ${flag.id}`}
+                        placeholder="Resolution note (required)..."
                         value={noteByFlag[flag.id] || ''}
                         onChange={(e) =>
                           setNoteByFlag((prev) => ({ ...prev, [flag.id]: e.target.value }))

@@ -11,4 +11,15 @@ describe('announcement sidebar visibility', () => {
     expect(NAV_CONFIG.TL[0]).toMatchObject({ id: 'dashboard', path: '/dashboard/team-leader' })
     expect(NAV_CONFIG.EMPLOYEE[0]).toMatchObject({ id: 'dashboard', path: '/dashboard' })
   })
+  it.each(['CEO', 'HR', 'TL', 'EMPLOYEE'])(
+    '%s includes My Cancellations navigation link',
+    (role) => {
+      expect(NAV_CONFIG[role]).toContainEqual(
+        expect.objectContaining({
+          id: 'cancellations-mine',
+          path: '/cancellations/mine',
+        })
+      )
+    }
+  )
 })

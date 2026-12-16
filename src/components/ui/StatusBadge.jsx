@@ -31,6 +31,13 @@ const STATUS_STYLES = {
   quality_risk: 'bg-[#ffe4e6] text-[#e11d48]',
   'quality risk': 'bg-[#ffe4e6] text-[#e11d48]',
   archived: 'bg-[#f1f5f9] text-[#64748b]',
+  assigned: 'bg-indigo-100 text-indigo-800',
+  accepted: 'bg-sky-100 text-sky-800',
+  in_progress: 'bg-[#dbeafe] text-[#0284c7]',
+  clarification_requested: 'bg-[#fef3c7] text-[#d97706]',
+  reopened: 'bg-purple-100 text-purple-800',
+  withdrawn: 'bg-slate-100 text-slate-600',
+  superseded: 'bg-slate-100 text-slate-500',
 }
 
 const DISPLAY_LABELS = {
@@ -49,6 +56,13 @@ const DISPLAY_LABELS = {
   quality_risk: 'Quality Risk',
   archived: 'Archived',
   rejected: 'Rejected',
+  assigned: 'Assigned',
+  accepted: 'Accepted',
+  in_progress: 'In Progress',
+  clarification_requested: 'Clarification Requested',
+  reopened: 'Reopened',
+  withdrawn: 'Withdrawn',
+  superseded: 'Superseded',
 }
 
 function StatusBadge({ status, isSolo = false, className = '' }) {

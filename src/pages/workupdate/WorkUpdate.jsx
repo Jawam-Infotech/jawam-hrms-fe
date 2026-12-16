@@ -1,16 +1,32 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import DashboardLayout from '../../layouts/DashboardLayout'
+import DirectiveCancellationBox from '../../components/shared/DirectiveCancellationBox.jsx'
+import DirectiveClarificationBox from '../../components/shared/DirectiveClarificationBox.jsx'
+import DirectiveDetailModal from '../../components/shared/DirectiveDetailModal.jsx'
+import MyPendingCancellationsSection from '../../components/shared/MyPendingCancellationsSection.jsx'
 import StatusBadge from '../../components/ui/StatusBadge.jsx'
 import { hrOpsApi, timesheetApi } from '../../services/api/index.js'
-import { formatInstantTime, getTimesheetErrorMessage } from '../../utils/timesheetUtils.js'
+import { getEmployeeById } from '../../services/api/employee.api.js'
+import {
+  extractApiErrorInfo,
+  formatInstantTime,
+  getTimesheetErrorMessage,
+} from '../../utils/timesheetUtils.js'
 import {
   ACTIVE_DIRECTIVE_STATUSES,
-  COMPLETION_REQUEST_ALLOWED_STATUSES,
-  TERMINAL_DIRECTIVE_STATUSES,
+  canAcceptDirective,
+  canClarifyDirective,
+  canRequestCancelDirective,
+  canRequestCompletionDirective,
+  getCompletionDecisionMeta,
   getHistoryDirectiveProgress,
   getLatestWorkUpdateSnapshot,
   getOrderedWorkUpdateHistory,
 } from '../../utils/hrOpsUtils.js'
+import {
+  ALLOWED_PROJECT_REQUEST_EXTENSIONS,
+  validateProjectRequestAttachmentFile,
+} from '../../utils/projectRequestUtils.js'
 
 /**
  * HR Work Update & HR Operations Workspace (C-01)
@@ -40,6 +56,7 @@ function WorkUpdate() {
     date: '',
     today_summary: '',
     tomorrow_plan: '',
+    reason: '',
     directiveEntries: [],
     work_item_id: '',
     work_item_summary: '',
@@ -51,24 +68,148 @@ function WorkUpdate() {
   const [isWorkItemModalOpen, setIsWorkItemModalOpen] = useState(false)
   const [editingWorkItem, setEditingWorkItem] = useState(null)
   const [workItemForm, setWorkItemForm] = useState({ title: '', description: '' })
+  const [workItemModalError, setWorkItemModalError] = useState('')
   const [isSavingWorkItem, setIsSavingWorkItem] = useState(false)
 
-  // Directive Action Modal (clarify, cancel-request, completion-request multipart)
-  const [directiveModal, setDirectiveModal] = useState(null) // { directive, action }
+  // Directive Action Modal (clarify, cancel-request, cancel-withdraw, completion-request multipart)
+  const [directiveModal, setDirectiveModal] = useState(null) // { directive, action, cancellationRequest? }
   const [directiveInputText, setDirectiveInputText] = useState('')
   const [completionFiles, setCompletionFiles] = useState([])
+  const [completionDetailState, setCompletionDetailState] = useState(null) // { directiveId, loading, error, data }
+  const completionDetailRequestIdRef = useRef(0)
   const [isActingDirective, setIsActingDirective] = useState(false)
+  const isActingDirectiveRef = useRef(false)
+  const [directiveModalError, setDirectiveModalError] = useState('')
+  const [inFlightDirectiveAction, setInFlightDirectiveAction] = useState(null)
+  const [myPendingCancellations, setMyPendingCancellations] = useState([])
+  const [myCancellationsError, setMyCancellationsError] = useState('')
 
   // Evidence viewer modal
   const [evidenceState, setEvidenceState] = useState(null) // { completionId, items, loading, error }
+  // E12 Directive Detail modal
+  const [directiveDetailState, setDirectiveDetailState] = useState(null)
+  const directiveDetailRequestIdRef = useRef(0)
+
+  // HR Blockers tab state (TS-D-61: lazy loaded on tab open; handles 403 ceo_only & missing IDs safely)
+  const [hrBlockers, setHrBlockers] = useState([])
+  const [hrBlockersLoading, setHrBlockersLoading] = useState(false)
+  const [hrBlockersError, setHrBlockersError] = useState('')
+  const [hrBlockersPermissionDenied, setHrBlockersPermissionDenied] = useState(false)
+  const [hrBlockersLoaded, setHrBlockersLoaded] = useState(false)
+  const blockersRequestIdRef = useRef(0)
+  const isMountedRef = useRef(true)
+
+  const [resolveBlockerTarget, setResolveBlockerTarget] = useState(null)
+  const [resolveBlockerNote, setResolveBlockerNote] = useState('')
+  const [resolveBlockerError, setResolveBlockerError] = useState('')
+  const [isResolvingBlocker, setIsResolvingBlocker] = useState(false)
+  const isResolvingBlockerRef = useRef(false)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      blockersRequestIdRef.current += 1
+    }
+  }, [])
 
   const [reloadTick, setReloadTick] = useState(0)
 
   const loadAllData = useCallback(() => {
     setIsLoading(true)
     setLoadError(null)
+    setMyCancellationsError('')
     setReloadTick((t) => t + 1)
   }, [])
+
+  const loadHRBlockers = useCallback(async () => {
+    const reqId = ++blockersRequestIdRef.current
+    setHrBlockersLoading(true)
+    setHrBlockersError('')
+    setHrBlockersPermissionDenied(false)
+    if (typeof hrOpsApi?.getBlockers !== 'function') {
+      setHrBlockers([])
+      setHrBlockersPermissionDenied(true)
+      setHrBlockersError(
+        'Open blocker listing is restricted to CEO on the integrated backend (GET /api/v1/hr-ops/blockers/ returns 403 ceo_only) and daily work updates do not return blocker IDs.'
+      )
+      setHrBlockersLoaded(true)
+      setHrBlockersLoading(false)
+      return
+    }
+    try {
+      const res = await hrOpsApi.getBlockers({ status: 'OPEN' })
+      if (!isMountedRef.current || reqId !== blockersRequestIdRef.current) return
+      const list = Array.isArray(res) ? res : Array.isArray(res?.results) ? res.results : []
+      setHrBlockers(list)
+      setHrBlockersError('')
+      setHrBlockersPermissionDenied(false)
+      setHrBlockersLoaded(true)
+    } catch (err) {
+      if (!isMountedRef.current || reqId !== blockersRequestIdRef.current) return
+      const status = err?.response?.status
+      const code = String(err?.response?.data?.code || '').toLowerCase()
+      const isForbidden = status === 403 || code === 'ceo_only' || code === 'forbidden'
+      const info = extractApiErrorInfo(
+        err,
+        isForbidden
+          ? 'Open blocker listing is restricted to CEO (403 ceo_only).'
+          : 'Failed to load open blockers.'
+      )
+      setHrBlockers([])
+      setHrBlockersPermissionDenied(isForbidden)
+      setHrBlockersError(
+        isForbidden
+          ? `${info.message} Integrated API limitation: HR cannot list open blockers to obtain server blocker IDs (GET /api/v1/hr-ops/blockers/ is CEO-only and GET /hr-ops/work-updates/ omits blocker IDs).`
+          : info.message
+      )
+      setHrBlockersLoaded(true)
+    } finally {
+      if (isMountedRef.current && reqId === blockersRequestIdRef.current) {
+        setHrBlockersLoading(false)
+      }
+    }
+  }, [])
+
+  const handleConfirmResolveBlocker = async (e) => {
+    e.preventDefault()
+    if (!resolveBlockerTarget || isResolvingBlocker || isResolvingBlockerRef.current) return
+    if (resolveBlockerTarget.id == null || String(resolveBlockerTarget.id).trim() === '') {
+      setResolveBlockerError('Blocker ID is missing from the server response; cannot resolve.')
+      return
+    }
+    const trimmedNote = String(resolveBlockerNote || '').trim()
+    if (!trimmedNote) {
+      setResolveBlockerError('A non-empty resolution note is required.')
+      return
+    }
+    setResolveBlockerError('')
+    isResolvingBlockerRef.current = true
+    setIsResolvingBlocker(true)
+    try {
+      await hrOpsApi.resolveBlocker(resolveBlockerTarget.id, { note: trimmedNote })
+      setResolveBlockerTarget(null)
+      setResolveBlockerNote('')
+      setResolveBlockerError('')
+      showSuccess('Blocker marked resolved.')
+      await loadHRBlockers()
+    } catch (err) {
+      const status = err?.response?.status
+      const info = extractApiErrorInfo(err, 'Failed to resolve blocker.')
+      if (status === 403 || status === 404 || status === 409) {
+        setResolveBlockerTarget(null)
+        setResolveBlockerNote('')
+        setResolveBlockerError('')
+        setActionError(info.message)
+        await loadHRBlockers()
+      } else {
+        setResolveBlockerError(info.message)
+      }
+    } finally {
+      isResolvingBlockerRef.current = false
+      setIsResolvingBlocker(false)
+    }
+  }
 
   useEffect(() => {
     let isMounted = true
@@ -77,8 +218,11 @@ function WorkUpdate() {
       hrOpsApi.getWorkItems(),
       hrOpsApi.getWorkUpdates(),
       timesheetApi.getEmployeeDashboard().catch(() => null),
+      typeof hrOpsApi.getMyPendingCancellations === 'function'
+        ? hrOpsApi.getMyPendingCancellations().catch((err) => ({ __mineError: err }))
+        : Promise.resolve([]),
     ])
-      .then(([dirRes, itemRes, updRes, empDash]) => {
+      .then(([dirRes, itemRes, updRes, empDash, mineRes]) => {
         if (!isMounted) return
         const dirs = Array.isArray(dirRes) ? dirRes : (dirRes?.results || [])
         const items = Array.isArray(itemRes) ? itemRes : (itemRes?.results || [])
@@ -88,6 +232,19 @@ function WorkUpdate() {
         setWorkItems(items)
         setUpdates(upds)
         setLoadError(null)
+        if (mineRes && mineRes.__mineError) {
+          setMyPendingCancellations([])
+          setMyCancellationsError(
+            extractApiErrorInfo(
+              mineRes.__mineError,
+              'Failed to load your pending cancellation requests.'
+            ).message
+          )
+        } else {
+          const mineList = Array.isArray(mineRes) ? mineRes : (mineRes?.results || [])
+          setMyPendingCancellations(mineList)
+          setMyCancellationsError('')
+        }
         if (empDash?.date) {
           setCompanyDate(empDash.date)
         }
@@ -143,6 +300,7 @@ function WorkUpdate() {
       date: targetDate,
       today_summary: snapshot?.today_summary || '',
       tomorrow_plan: snapshot?.tomorrow_plan || '',
+      reason: '',
       directiveEntries,
       work_item_id: preselectedWorkItem?.id ? String(preselectedWorkItem.id) : '',
       work_item_summary: '',
@@ -168,7 +326,7 @@ function WorkUpdate() {
       setActionError('Please enter the update date.')
       return
     }
-    if (!updateForm.today_summary.trim()) {
+    if (!isAmendMode && !updateForm.today_summary.trim()) {
       setActionError("Today's summary is required.")
       return
     }
@@ -190,7 +348,7 @@ function WorkUpdate() {
       }
     }
 
-    const payload = {
+    const basePayload = {
       date: updateForm.date,
       today_summary: updateForm.today_summary.trim(),
       tomorrow_plan: updateForm.tomorrow_plan.trim(),
@@ -208,16 +366,25 @@ function WorkUpdate() {
             },
           ]
         : [],
-      blockers: updateForm.blocker_summary.trim()
-        ? [
-            {
-              summary: updateForm.blocker_summary.trim(),
-              directive_id: updateForm.blocker_directive_id ? Number(updateForm.blocker_directive_id) : null,
-              work_item_id: updateForm.work_item_id ? Number(updateForm.work_item_id) : null,
-            },
-          ]
-        : [],
     }
+
+    const payload = isAmendMode
+      ? {
+          ...basePayload,
+          reason: updateForm.reason.trim(),
+        }
+      : {
+          ...basePayload,
+          blockers: updateForm.blocker_summary.trim()
+            ? [
+                {
+                  summary: updateForm.blocker_summary.trim(),
+                  directive_id: updateForm.blocker_directive_id ? Number(updateForm.blocker_directive_id) : null,
+                  work_item_id: updateForm.work_item_id ? Number(updateForm.work_item_id) : null,
+                },
+              ]
+            : [],
+        }
 
     setIsSubmittingUpdate(true)
     try {
@@ -244,6 +411,7 @@ function WorkUpdate() {
       setActionError('Work item title is required.')
       return
     }
+    setWorkItemModalError('')
     setIsSavingWorkItem(true)
     try {
       if (editingWorkItem) {
@@ -262,9 +430,12 @@ function WorkUpdate() {
       setIsWorkItemModalOpen(false)
       setEditingWorkItem(null)
       setWorkItemForm({ title: '', description: '' })
+      setWorkItemModalError('')
       await loadAllData()
     } catch (err) {
-      setActionError(getTimesheetErrorMessage(err, 'Failed to save work item.'))
+      const msg = getTimesheetErrorMessage(err, 'Failed to save work item.')
+      setWorkItemModalError(msg)
+      setActionError(msg)
     } finally {
       setIsSavingWorkItem(false)
     }
@@ -283,33 +454,162 @@ function WorkUpdate() {
       showSuccess(`Work item "${item.title}" ${action === 'complete' ? 'completed' : 'cancelled'}.`)
       await loadAllData()
     } catch (err) {
-      setActionError(getTimesheetErrorMessage(err, `Failed to ${action} work item.`))
+      const info = extractApiErrorInfo(err, `Failed to ${action} work item.`)
+      setActionError(info.message)
+      if (info.shouldRefreshDirective) {
+        await loadAllData()
+      }
     }
   }
 
   // Directive Actions (accept, clarify, completion-request, cancel-request)
   const handleAcceptDirective = async (directive) => {
+    const actionKey = `${directive.id}:accept`
+    if (inFlightDirectiveAction === actionKey) return
     setActionError('')
+    setInFlightDirectiveAction(actionKey)
     try {
       await hrOpsApi.actOnDirective(directive.id, 'accept')
       showSuccess(`Directive "${directive.title}" accepted.`)
       await loadAllData()
     } catch (err) {
-      setActionError(getTimesheetErrorMessage(err, 'Failed to accept directive.'))
+      const info = extractApiErrorInfo(err, 'Failed to accept directive.')
+      setActionError(info.message)
+      if (info.shouldRefreshDirective) {
+        await loadAllData()
+      }
+    } finally {
+      setInFlightDirectiveAction((prev) => (prev === actionKey ? null : prev))
     }
+  }
+
+  const isCompletionModal = directiveModal?.action === 'completion-request'
+  const isCompletionDetailLoading = Boolean(isCompletionModal && completionDetailState?.loading)
+  const completionDetailError = isCompletionModal ? completionDetailState?.error || '' : ''
+  const hasValidCompletionEvidenceFlag = Boolean(
+    isCompletionModal &&
+      !isCompletionDetailLoading &&
+      !completionDetailError &&
+      typeof completionDetailState?.data?.evidence_required === 'boolean'
+  )
+  const completionEvidenceRequired = hasValidCompletionEvidenceFlag
+    ? completionDetailState.data.evidence_required
+    : null
+
+  const closeDirectiveModal = useCallback(() => {
+    completionDetailRequestIdRef.current += 1
+    setDirectiveModal(null)
+    setDirectiveInputText('')
+    setCompletionFiles([])
+    setCompletionDetailState(null)
+    setDirectiveModalError('')
+  }, [])
+
+  const loadCompletionDirectiveDetail = useCallback(async (directiveId) => {
+    if (directiveId == null) return
+    const reqId = ++completionDetailRequestIdRef.current
+    setCompletionDetailState({
+      directiveId,
+      loading: true,
+      error: '',
+      data: null,
+    })
+    try {
+      const detail = await hrOpsApi.getDirectiveById(directiveId)
+      if (completionDetailRequestIdRef.current !== reqId) return
+      const hasValidBoolean = typeof detail?.evidence_required === 'boolean'
+      setCompletionDetailState({
+        directiveId,
+        loading: false,
+        error: hasValidBoolean
+          ? ''
+          : 'Directive details returned a missing or invalid evidence requirement. Please retry.',
+        data: detail || null,
+      })
+    } catch (err) {
+      if (completionDetailRequestIdRef.current !== reqId) return
+      const info = extractApiErrorInfo(err, 'Failed to load directive requirements.')
+      setCompletionDetailState({
+        directiveId,
+        loading: false,
+        error: info.message,
+        data: null,
+      })
+    }
+  }, [])
+
+  const handleOpenCompletionModal = (dir) => {
+    setDirectiveModal({ directive: dir, action: 'completion-request' })
+    setDirectiveInputText('')
+    setCompletionFiles([])
+    setDirectiveModalError('')
+    loadCompletionDirectiveDetail(dir.id)
   }
 
   const handleSubmitDirectiveAction = async (e) => {
     e.preventDefault()
-    if (!directiveModal) return
-    const { directive, action } = directiveModal
+    if (!directiveModal || isActingDirective || isActingDirectiveRef.current) return
+    const { directive, action, cancellationRequest } = directiveModal
     setActionError('')
+    setDirectiveModalError('')
 
-    if ((action === 'clarify' || action === 'cancel-request') && !directiveInputText.trim()) {
-      setActionError('Please enter a reason or note.')
+    if (
+      (action === 'clarify' ||
+        action === 'cancel-request' ||
+        action === 'cancel-withdraw') &&
+      !directiveInputText.trim()
+    ) {
+      setDirectiveModalError(
+        action === 'cancel-withdraw'
+          ? 'Please enter a withdrawal reason.'
+          : 'Please enter a reason or note.'
+      )
       return
     }
 
+    if (action === 'completion-request') {
+      if (isCompletionDetailLoading) {
+        setDirectiveModalError(
+          'Directive details are still loading. Please wait before submitting.'
+        )
+        return
+      }
+      if (!hasValidCompletionEvidenceFlag) {
+        setDirectiveModalError(
+          completionDetailError ||
+            'Unable to verify whether evidence is required for this directive. Please retry.'
+        )
+        return
+      }
+      if (!directiveInputText.trim()) {
+        setDirectiveModalError('A non-empty work summary is required.')
+        return
+      }
+      if (completionEvidenceRequired === true && completionFiles.length === 0) {
+        setDirectiveModalError('At least one evidence file is required for this directive.')
+        return
+      }
+      if (completionFiles.length > 5) {
+        setDirectiveModalError('You can upload at most 5 evidence files.')
+        return
+      }
+      for (const file of completionFiles) {
+        const fileValidationError = validateProjectRequestAttachmentFile(file, 0)
+        if (fileValidationError) {
+          setDirectiveModalError(`${file?.name || 'Attachment'}: ${fileValidationError}`)
+          return
+        }
+      }
+    }
+
+    const cancellationId =
+      cancellationRequest?.id ?? directive?.latest_cancellation_request?.id
+    if (action === 'cancel-withdraw' && cancellationId == null) {
+      setDirectiveModalError('Cancellation request identifier is missing.')
+      return
+    }
+
+    isActingDirectiveRef.current = true
     setIsActingDirective(true)
     try {
       if (action === 'clarify') {
@@ -318,6 +618,9 @@ function WorkUpdate() {
       } else if (action === 'cancel-request') {
         await hrOpsApi.actOnDirective(directive.id, 'cancel-request', { reason: directiveInputText.trim() })
         showSuccess(`Cancellation request submitted for "${directive.title}".`)
+      } else if (action === 'cancel-withdraw') {
+        await hrOpsApi.withdrawCancellation(cancellationId, { reason: directiveInputText.trim() })
+        showSuccess(`Cancellation request withdrawn for "${directive.title}".`)
       } else if (action === 'completion-request') {
         await hrOpsApi.requestDirectiveCompletion(directive.id, {
           summary: directiveInputText.trim(),
@@ -325,14 +628,74 @@ function WorkUpdate() {
         })
         showSuccess(`Completion request submitted for "${directive.title}".`)
       }
-      setDirectiveModal(null)
-      setDirectiveInputText('')
-      setCompletionFiles([])
+      closeDirectiveModal()
       await loadAllData()
     } catch (err) {
-      setActionError(getTimesheetErrorMessage(err, 'Directive action failed.'))
+      const info = extractApiErrorInfo(err, 'Directive action failed.')
+      if (info.shouldRefreshDirective) {
+        setActionError(info.message)
+        closeDirectiveModal()
+        await loadAllData()
+      } else {
+        setDirectiveModalError(info.message)
+      }
     } finally {
+      isActingDirectiveRef.current = false
       setIsActingDirective(false)
+    }
+  }
+
+  const handleCloseDirectiveDetail = useCallback(() => {
+    directiveDetailRequestIdRef.current += 1
+    setDirectiveDetailState(null)
+  }, [])
+
+  const handleOpenDirectiveDetail = async (directiveId) => {
+    if (directiveId == null) return
+    const reqId = ++directiveDetailRequestIdRef.current
+    setDirectiveDetailState({
+      directiveId,
+      loading: true,
+      error: '',
+      data: null,
+      assignedByName: '',
+    })
+    try {
+      const detail = await hrOpsApi.getDirectiveById(directiveId)
+      if (directiveDetailRequestIdRef.current !== reqId) return
+      let assignedByName = typeof detail?.assigned_by_name === 'string' ? detail.assigned_by_name.trim() : ''
+      if (!assignedByName && detail?.assigned_by_id != null && typeof getEmployeeById === 'function') {
+        const user = await getEmployeeById(detail.assigned_by_id).catch(() => null)
+        if (directiveDetailRequestIdRef.current !== reqId) return
+        if (user && typeof user === 'object') {
+          const full = [user.first_name, user.last_name]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+            .join(' ')
+          assignedByName = full || String(user.username || '').trim()
+        }
+      }
+      if (directiveDetailRequestIdRef.current !== reqId) return
+      setDirectiveDetailState({
+        directiveId,
+        loading: false,
+        error: '',
+        data: detail,
+        assignedByName,
+      })
+    } catch (err) {
+      if (directiveDetailRequestIdRef.current !== reqId) return
+      const info = extractApiErrorInfo(err, 'Failed to load directive details.')
+      setDirectiveDetailState({
+        directiveId,
+        loading: false,
+        error: info.message,
+        data: null,
+        assignedByName: '',
+      })
+      if (info.shouldRefreshDirective) {
+        await loadAllData()
+      }
     }
   }
 
@@ -397,6 +760,7 @@ function WorkUpdate() {
               onClick={() => {
                 setEditingWorkItem(null)
                 setWorkItemForm({ title: '', description: '' })
+                setWorkItemModalError('')
                 setIsWorkItemModalOpen(true)
               }}
               className="rounded-full border border-slate-300 bg-white px-5 py-2.5 text-xs font-black text-slate-800 hover:bg-slate-50 transition shadow-sm"
@@ -482,6 +846,21 @@ function WorkUpdate() {
           >
             Work Updates ({updates.length})
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('BLOCKERS')
+              if (!hrBlockersLoaded && !hrBlockersLoading) {
+                void loadHRBlockers()
+              }
+            }}
+            className={`rounded-full px-5 py-2 text-xs font-black transition ${
+              activeTab === 'BLOCKERS' ? 'bg-[#3b82f6] text-white shadow-sm' : 'text-[#6b7280] hover:bg-[#f1f5f9]'
+            }`}
+          >
+            My Blockers
+            {hrBlockersLoaded && !hrBlockersError && !hrBlockersPermissionDenied ? ` (${hrBlockers.length})` : ''}
+          </button>
         </div>
 
         {/* Tab 1: Directives */}
@@ -500,16 +879,19 @@ function WorkUpdate() {
                 const st = String(dir.status || '').toUpperCase()
                 const latestCompletion = dir.latest_completion_request || null
                 const completionId = latestCompletion?.id
-                const completionDecision = latestCompletion?.decision
-                const isTerminal = TERMINAL_DIRECTIVE_STATUSES.includes(st)
-                const canClarify = st === 'ASSIGNED'
+                const completionMeta = getCompletionDecisionMeta(latestCompletion)
+                const cancellationReq = dir.latest_cancellation_request || null
+                const canClarify = canClarifyDirective(dir)
                 const canLogUpdate = ACTIVE_DIRECTIVE_STATUSES.includes(st)
-                const canRequestCompletion = COMPLETION_REQUEST_ALLOWED_STATUSES.includes(st)
-                const canCancelRequest = !isTerminal
+                const canRequestCompletion = canRequestCompletionDirective(dir)
+                const canCancelRequest = canRequestCancelDirective(dir)
+                const canWithdrawCancellation =
+                  cancellationReq?.can_withdraw === true && cancellationReq?.id != null
+                const isAccepting = inFlightDirectiveAction === `${dir.id}:accept`
                 return (
                   <div key={dir.id} className="rounded-[24px] border border-[#e5e7eb] bg-white p-6 shadow-sm space-y-3">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="space-y-1">
+                      <div className="space-y-1 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
                             {dir.domain || 'HR'}
@@ -520,9 +902,9 @@ function WorkUpdate() {
                             </span>
                           )}
                           <StatusBadge status={dir.status} />
-                          {latestCompletion && (
-                            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-700">
-                              Completion: {completionDecision || 'PENDING'}
+                          {completionMeta && (
+                            <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${completionMeta.badgeClass}`}>
+                              {completionMeta.label}
                             </span>
                           )}
                           {dir.due_date && (
@@ -531,16 +913,41 @@ function WorkUpdate() {
                         </div>
                         <h3 className="text-base font-black text-[#111827]">{dir.title}</h3>
                         {dir.guidance && <p className="text-xs text-slate-600">{dir.guidance}</p>}
+                        <DirectiveClarificationBox clarification={dir.open_clarification} />
+                        <DirectiveCancellationBox
+                          cancellationRequest={cancellationReq}
+                          actions={
+                            canWithdrawCancellation ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActionError('')
+                                  setDirectiveModal({
+                                    directive: dir,
+                                    action: 'cancel-withdraw',
+                                    cancellationRequest: cancellationReq,
+                                  })
+                                  setDirectiveInputText('')
+                                  setDirectiveModalError('')
+                                }}
+                                className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+                              >
+                                Withdraw
+                              </button>
+                            ) : null
+                          }
+                        />
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap shrink-0">
-                        {st === 'ASSIGNED' && (
+                        {canAcceptDirective(dir) && (
                           <button
                             type="button"
                             onClick={() => handleAcceptDirective(dir)}
-                            className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                            disabled={isAccepting}
+                            className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                           >
-                            Accept
+                            {isAccepting ? 'Accepting...' : 'Accept'}
                           </button>
                         )}
                         {canLogUpdate && (
@@ -558,6 +965,7 @@ function WorkUpdate() {
                             onClick={() => {
                               setDirectiveModal({ directive: dir, action: 'clarify' })
                               setDirectiveInputText('')
+                              setDirectiveModalError('')
                             }}
                             className="rounded-full border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
                           >
@@ -567,11 +975,7 @@ function WorkUpdate() {
                         {canRequestCompletion && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setDirectiveModal({ directive: dir, action: 'completion-request' })
-                              setDirectiveInputText('')
-                              setCompletionFiles([])
-                            }}
+                            onClick={() => handleOpenCompletionModal(dir)}
                             className="rounded-full border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
                           >
                             Request Completion
@@ -583,6 +987,7 @@ function WorkUpdate() {
                             onClick={() => {
                               setDirectiveModal({ directive: dir, action: 'cancel-request' })
                               setDirectiveInputText('')
+                              setDirectiveModalError('')
                             }}
                             className="rounded-full border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
                           >
@@ -598,12 +1003,40 @@ function WorkUpdate() {
                             Evidence
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDirectiveDetail(dir.id)}
+                          className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                        >
+                          Details
+                        </button>
                       </div>
                     </div>
                   </div>
                 )
               })
             )}
+
+            {/* Requester-scoped Pending Cancellation Requests (E15, works even after directive reassignment) */}
+            <MyPendingCancellationsSection
+              items={myPendingCancellations}
+              isLoading={isLoading}
+              error={myCancellationsError}
+              onRetry={loadAllData}
+              onWithdraw={(req) => {
+                setActionError('')
+                setDirectiveModal({
+                  directive: {
+                    id: req.directive_id,
+                    title: req.directive_title || `Directive #${req.directive_id}`,
+                  },
+                  action: 'cancel-withdraw',
+                  cancellationRequest: req,
+                })
+                setDirectiveInputText('')
+                setDirectiveModalError('')
+              }}
+            />
           </div>
         )}
 
@@ -644,6 +1077,7 @@ function WorkUpdate() {
                             onClick={() => {
                               setEditingWorkItem(item)
                               setWorkItemForm({ title: item.title || '', description: item.description || '' })
+                              setWorkItemModalError('')
                               setIsWorkItemModalOpen(true)
                             }}
                             className="rounded-full border border-slate-200 px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
@@ -764,6 +1198,102 @@ function WorkUpdate() {
           </div>
         )}
 
+        {/* Tab 4: My Blockers (TS-D-61) */}
+        {activeTab === 'BLOCKERS' && (
+          <div className="space-y-4">
+            {hrBlockersLoading ? (
+              <div className="rounded-[24px] border border-[#e5e7eb] bg-white p-10 text-center text-xs text-slate-500">
+                Loading open blockers...
+              </div>
+            ) : hrBlockersPermissionDenied ? (
+              <div
+                data-testid="hr-blockers-permission-denied"
+                className="rounded-[24px] border border-amber-300 bg-amber-50 p-6 space-y-3 text-xs text-amber-950"
+              >
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="space-y-1">
+                    <p className="text-sm font-black">Blocker Listing Unavailable for HR Role</p>
+                    <p className="text-amber-900">{hrBlockersError}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadHRBlockers()}
+                    className="rounded-full border border-amber-400 bg-white px-4 py-1.5 font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              </div>
+            ) : hrBlockersError ? (
+              <div
+                data-testid="hr-blockers-load-error"
+                className="rounded-[24px] border border-red-200 bg-red-50 p-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-xs text-red-800"
+              >
+                <p className="font-semibold">{hrBlockersError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadHRBlockers()}
+                  className="rounded-full border border-red-300 bg-white px-4 py-1.5 font-bold text-red-700 hover:bg-red-100 shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : hrBlockers.length === 0 ? (
+              <div className="rounded-[24px] border border-[#e5e7eb] bg-white p-12 text-center text-xs text-[#9ca3af]">
+                No open blockers reported.
+              </div>
+            ) : (
+              hrBlockers.map((blk, idx) => {
+                const hasValidId = blk?.id != null && String(blk.id).trim() !== ''
+                return (
+                  <div
+                    key={hasValidId ? blk.id : `blocker-no-id-${idx}`}
+                    className="rounded-[24px] border border-red-200 bg-red-50/40 p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-xs"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-black text-red-950">
+                          {hasValidId ? `Blocker #${blk.id}` : 'Blocker (Missing Server ID)'}
+                        </span>
+                        {blk.age_hours != null && (
+                          <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-800">
+                            {blk.age_hours}h open
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-red-900">{blk.summary || 'No summary provided.'}</p>
+                      {(blk.reported_at || blk.directive_id != null || blk.work_item_id != null) && (
+                        <p className="text-[11px] text-slate-600">
+                          {blk.reported_at && `Reported: ${String(blk.reported_at).slice(0, 10)} ${formatInstantTime(blk.reported_at)}`}
+                          {blk.directive_id != null ? ` • Directive #${blk.directive_id}` : ''}
+                          {blk.work_item_id != null ? ` • Work Item #${blk.work_item_id}` : ''}
+                        </p>
+                      )}
+                      {!hasValidId && (
+                        <p className="text-[11px] font-semibold text-amber-800">
+                          Blocker ID unavailable — resolution is disabled because server ID is missing.
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!hasValidId}
+                      onClick={() => {
+                        setResolveBlockerTarget(blk)
+                        setResolveBlockerNote('')
+                        setResolveBlockerError('')
+                      }}
+                      className="rounded-full bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                    >
+                      Resolve Blocker
+                    </button>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        )}
+
         {/* Modal: Submit / Amend Daily Update */}
         {isUpdateModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
@@ -794,10 +1324,12 @@ function WorkUpdate() {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Today&apos;s Summary *</label>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Today&apos;s Summary{isAmendMode ? '' : ' *'}
+                  </label>
                   <textarea
                     rows={3}
-                    required
+                    required={!isAmendMode}
                     aria-label="Today's Summary"
                     value={updateForm.today_summary}
                     onChange={(e) => setUpdateForm((p) => ({ ...p, today_summary: e.target.value }))}
@@ -813,6 +1345,19 @@ function WorkUpdate() {
                     className="w-full rounded-xl border border-slate-300 p-2.5"
                   />
                 </div>
+                {isAmendMode && (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Amendment Reason (Optional)</label>
+                    <textarea
+                      rows={2}
+                      aria-label="Amendment Reason"
+                      value={updateForm.reason}
+                      onChange={(e) => setUpdateForm((p) => ({ ...p, reason: e.target.value }))}
+                      placeholder="Optional note explaining why this work update is being amended..."
+                      className="w-full rounded-xl border border-slate-300 p-2.5"
+                    />
+                  </div>
+                )}
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
                   <div className="flex items-center justify-between">
                     <label className="block font-bold text-slate-700">
@@ -880,29 +1425,76 @@ function WorkUpdate() {
                   )}
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
-                  <label className="block font-bold text-slate-700">Work Item Entry (Optional)</label>
+                  <label htmlFor="hr-update-work-item" className="block font-bold text-slate-700">Work Item Entry (Optional)</label>
                   <select
+                    id="hr-update-work-item"
                     value={updateForm.work_item_id}
                     onChange={(e) => setUpdateForm((p) => ({ ...p, work_item_id: e.target.value }))}
                     className="w-full rounded-lg border border-slate-300 bg-white p-2"
                   >
                     <option value="">None</option>
-                    {workItems.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.title}
-                      </option>
-                    ))}
+                    {workItems
+                      .filter((w) => String(w.status || '').toUpperCase() === 'ACTIVE')
+                      .map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.title}
+                        </option>
+                      ))}
                   </select>
+                  {updateForm.work_item_id && (
+                    <div>
+                      <label htmlFor="hr-update-work-item-summary" className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Work Item Summary (Optional)
+                      </label>
+                      <input
+                        id="hr-update-work-item-summary"
+                        type="text"
+                        value={updateForm.work_item_summary}
+                        onChange={(e) => setUpdateForm((p) => ({ ...p, work_item_summary: e.target.value }))}
+                        placeholder="Work summary for selected initiative..."
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                      />
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Flagged Blocker (Optional)</label>
+                <div className="space-y-2">
+                  <label htmlFor="hr-update-blocker-summary" className="block font-bold text-slate-700">Flagged Blocker (Optional)</label>
                   <input
+                    id="hr-update-blocker-summary"
                     type="text"
                     value={updateForm.blocker_summary}
                     onChange={(e) => setUpdateForm((p) => ({ ...p, blocker_summary: e.target.value }))}
                     placeholder="Describe any blocker requiring CEO attention..."
                     className="w-full rounded-xl border border-slate-300 px-3 py-2"
                   />
+                  {isAmendMode ? (
+                    <p className="text-[11px] text-slate-500">
+                      Note: New blockers can only be flagged during initial daily submission, not during an amendment.
+                    </p>
+                  ) : (
+                    updateForm.blocker_summary.trim() !== '' && (
+                      <div>
+                        <label htmlFor="hr-update-blocker-directive" className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Linked Directive for Blocker (Optional)
+                        </label>
+                        <select
+                          id="hr-update-blocker-directive"
+                          value={updateForm.blocker_directive_id}
+                          onChange={(e) => setUpdateForm((p) => ({ ...p, blocker_directive_id: e.target.value }))}
+                          className="w-full rounded-lg border border-slate-300 bg-white p-2"
+                        >
+                          <option value="">None</option>
+                          {directives
+                            .filter((d) => ACTIVE_DIRECTIVE_STATUSES.includes(String(d.status || '').toUpperCase()))
+                            .map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.title}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    )
+                  )}
                 </div>
                 <div className="flex justify-end gap-3 pt-2">
                   <button
@@ -938,6 +1530,11 @@ function WorkUpdate() {
                 </button>
               </div>
               <form onSubmit={handleSaveWorkItem} className="mt-4 space-y-4 text-xs">
+                {workItemModalError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    {workItemModalError}
+                  </div>
+                )}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Title *</label>
                   <input
@@ -978,7 +1575,7 @@ function WorkUpdate() {
           </div>
         )}
 
-        {/* Modal: Directive Action (clarify, cancel-request, completion-request) */}
+        {/* Modal: Directive Action (clarify, cancel-request, cancel-withdraw, completion-request) */}
         {directiveModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
             <div className="w-full max-w-md rounded-[28px] bg-white p-7 shadow-2xl">
@@ -988,19 +1585,42 @@ function WorkUpdate() {
                     ? 'Request Clarification'
                     : directiveModal.action === 'cancel-request'
                     ? 'Request Directive Cancellation'
+                    : directiveModal.action === 'cancel-withdraw'
+                    ? 'Withdraw cancellation request'
                     : 'Request Directive Completion'}
                 </h3>
-                <button type="button" onClick={() => setDirectiveModal(null)} className="text-slate-400">
-                  ✕
+                <button
+                  type="button"
+                  onClick={closeDirectiveModal}
+                  disabled={isActingDirective}
+                  className="text-slate-400 disabled:opacity-50"
+                >
+                  ×
                 </button>
               </div>
               <form onSubmit={handleSubmitDirectiveAction} className="mt-4 space-y-4 text-xs">
+                {directiveModalError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs font-semibold text-red-700">
+                    {directiveModalError}
+                  </div>
+                )}
                 <p className="font-semibold text-slate-700">{directiveModal.directive.title}</p>
+                {directiveModal.action === 'cancel-withdraw' && directiveModal.cancellationRequest?.reason && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700">
+                    <span className="font-semibold">Original Request Reason:</span>{' '}
+                    {directiveModal.cancellationRequest.reason}
+                  </div>
+                )}
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    {directiveModal.action === 'completion-request' ? 'Completion Summary' : 'Reason / Note *'}
+                  <label htmlFor="hr-directive-action-input" className="block font-bold text-slate-700 mb-1">
+                    {directiveModal.action === 'completion-request'
+                      ? 'Completion Summary *'
+                      : directiveModal.action === 'cancel-withdraw'
+                      ? 'Withdrawal Reason *'
+                      : 'Reason / Note *'}
                   </label>
                   <textarea
+                    id="hr-directive-action-input"
                     rows={3}
                     value={directiveInputText}
                     onChange={(e) => setDirectiveInputText(e.target.value)}
@@ -1009,26 +1629,72 @@ function WorkUpdate() {
                 </div>
                 {directiveModal.action === 'completion-request' && (
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Evidence Files (Optional)</label>
+                    {isCompletionDetailLoading && (
+                      <p className="mb-2 text-[11px] font-medium text-slate-500">
+                        Loading directive requirements...
+                      </p>
+                    )}
+                    {!isCompletionDetailLoading && completionDetailError && (
+                      <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] font-semibold text-amber-800">
+                        <span>{completionDetailError}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDirectiveModalError('')
+                            loadCompletionDirectiveDetail(directiveModal.directive.id)
+                          }}
+                          disabled={isActingDirective}
+                          className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-bold text-amber-900 hover:bg-amber-100 shrink-0 disabled:opacity-50"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+                    <label htmlFor="hr-completion-evidence-files" className="block font-bold text-slate-700 mb-1">
+                      {isCompletionDetailLoading
+                        ? 'Evidence Files (Checking requirement...)'
+                        : completionEvidenceRequired === true
+                        ? 'Evidence Files * (Required — 1 to 5 files)'
+                        : completionEvidenceRequired === false
+                        ? 'Evidence Files (Optional — up to 5 files)'
+                        : 'Evidence Files (Requirement unavailable)'}
+                    </label>
                     <input
+                      id="hr-completion-evidence-files"
                       type="file"
                       multiple
+                      accept={ALLOWED_PROJECT_REQUEST_EXTENSIONS.join(',')}
                       onChange={(e) => setCompletionFiles(Array.from(e.target.files || []))}
                       className="w-full text-xs"
                     />
+                    <p className="mt-1 text-[10px] text-slate-500">
+                      Max 5 files, 10 MB each (PDF, JPEG, PNG, DOCX, XLSX).
+                      {completionFiles.length > 0 ? ` Selected: ${completionFiles.length} file(s).` : ''}
+                    </p>
                   </div>
                 )}
                 <div className="flex justify-end gap-3">
                   <button
                     type="button"
-                    onClick={() => setDirectiveModal(null)}
-                    className="rounded-full border border-slate-200 px-4 py-2 font-bold text-slate-600"
+                    onClick={closeDirectiveModal}
+                    disabled={isActingDirective}
+                    className="rounded-full border border-slate-200 px-4 py-2 font-bold text-slate-600 disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    disabled={isActingDirective}
+                    disabled={
+                      isActingDirective ||
+                      (directiveModal.action === 'completion-request' &&
+                        (isCompletionDetailLoading ||
+                          !hasValidCompletionEvidenceFlag ||
+                          !directiveInputText.trim())) ||
+                      ((directiveModal.action === 'clarify' ||
+                        directiveModal.action === 'cancel-request' ||
+                        directiveModal.action === 'cancel-withdraw') &&
+                        !directiveInputText.trim())
+                    }
                     className="rounded-full bg-[#2563eb] px-5 py-2 font-black text-white disabled:opacity-50"
                   >
                     {isActingDirective ? 'Submitting...' : 'Confirm'}
@@ -1073,6 +1739,82 @@ function WorkUpdate() {
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        <DirectiveDetailModal
+          detailState={directiveDetailState}
+          onClose={handleCloseDirectiveDetail}
+          onRetry={(id) => handleOpenDirectiveDetail(id)}
+        />
+
+        {/* Modal: Resolve HR Blocker (TS-D-61) */}
+        {resolveBlockerTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-[28px] bg-white p-7 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between border-b pb-3">
+                <h3 className="text-lg font-black text-[#111827]">
+                  Resolve Blocker #{resolveBlockerTarget.id}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isResolvingBlocker) {
+                      setResolveBlockerTarget(null)
+                      setResolveBlockerNote('')
+                      setResolveBlockerError('')
+                    }
+                  }}
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  ×
+                </button>
+              </div>
+              <form onSubmit={handleConfirmResolveBlocker} className="space-y-4 text-xs">
+                <p className="rounded-xl bg-slate-50 p-3 text-slate-700">
+                  {resolveBlockerTarget.summary}
+                </p>
+                {resolveBlockerError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-2.5 font-semibold text-red-700">
+                    {resolveBlockerError}
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="hr-blocker-resolve-note" className="block font-bold text-slate-700 mb-1">
+                    Resolution Note *
+                  </label>
+                  <textarea
+                    id="hr-blocker-resolve-note"
+                    rows={3}
+                    value={resolveBlockerNote}
+                    onChange={(e) => setResolveBlockerNote(e.target.value)}
+                    placeholder="Describe how this blocker was resolved..."
+                    className="w-full rounded-xl border border-slate-300 p-2.5"
+                  />
+                </div>
+                <div className="flex justify-end gap-3">
+                  <button
+                    type="button"
+                    disabled={isResolvingBlocker}
+                    onClick={() => {
+                      setResolveBlockerTarget(null)
+                      setResolveBlockerNote('')
+                      setResolveBlockerError('')
+                    }}
+                    className="rounded-full border border-slate-200 px-4 py-2 font-bold text-slate-600 disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isResolvingBlocker}
+                    className="rounded-full bg-emerald-600 px-5 py-2 font-black text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {isResolvingBlocker ? 'Resolving...' : 'Confirm Resolve'}
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}

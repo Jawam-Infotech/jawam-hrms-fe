@@ -7,6 +7,7 @@ vi.mock('./axios.js', () => ({
     get: vi.fn(),
     post: vi.fn(),
     patch: vi.fn(),
+    delete: vi.fn(),
   },
 }))
 
@@ -38,7 +39,6 @@ describe('projectsApi (E01 to E35)', () => {
       business_justification: 'Critical client deliverable',
       proposed_start_date: '2026-12-01',
       proposed_end_date: '2026-12-31',
-      priority: 'High',
     }
     await projectsApi.createProjectRequest(payload)
     expect(api.post).toHaveBeenCalledWith('project-requests/', {
@@ -47,7 +47,6 @@ describe('projectsApi (E01 to E35)', () => {
       proposed_start_date: '2026-12-01',
       proposed_end_date: '2026-12-31',
       business_justification: 'Critical client deliverable',
-      priority: 'High',
     })
   })
 
@@ -70,7 +69,6 @@ describe('projectsApi (E01 to E35)', () => {
       business_justification: 'Updated justification',
       proposed_start_date: '2026-12-05',
       proposed_end_date: '2027-01-15',
-      priority: 'High',
     }
     await projectsApi.resubmitProjectRequest(5, resubmitPayload)
     expect(api.post).toHaveBeenCalledWith('project-requests/5/resubmit/', {
@@ -79,7 +77,6 @@ describe('projectsApi (E01 to E35)', () => {
       proposed_start_date: '2026-12-05',
       proposed_end_date: '2027-01-15',
       business_justification: 'Updated justification',
-      priority: 'High',
     })
   })
 
@@ -316,5 +313,170 @@ describe('projectsApi (E01 to E35)', () => {
     expect(api.get).toHaveBeenCalledWith('projects/7/audit/', {
       params: { page: 2, page_size: 20, action: 'MEMBER_ADDED' },
     })
+  })
+
+  it('TL project request PATCH, attachments, and events match contract §13.3/§13.5/§13.7', async () => {
+    api.patch.mockResolvedValueOnce({ data: { id: 5, name: 'Updated Portal' } })
+    await projectsApi.updateProjectRequest(5, {
+      name: 'Updated Portal',
+      justification: 'Updated business case',
+      proposed_target_end_date: '2027-01-15',
+    })
+    expect(api.patch).toHaveBeenCalledWith('project-requests/5/', {
+      name: 'Updated Portal',
+      business_justification: 'Updated business case',
+      proposed_end_date: '2027-01-15',
+    })
+
+    api.patch.mockResolvedValueOnce({ data: { id: 5, name: 'Canonical Portal' } })
+    await projectsApi.updateProjectRequest(5, {
+      name: 'Canonical Portal',
+      business_justification: 'Canonical business case',
+      justification: 'Legacy alias ignored',
+      proposed_end_date: '2027-02-01',
+      proposed_target_end_date: '2027-02-15',
+    })
+    expect(api.patch).toHaveBeenCalledWith('project-requests/5/', {
+      name: 'Canonical Portal',
+      business_justification: 'Canonical business case',
+      proposed_end_date: '2027-02-01',
+    })
+
+    api.get.mockResolvedValueOnce({ data: [{ id: 12, original_name: 'scope.pdf' }] })
+    await projectsApi.getProjectRequestAttachments(5)
+    expect(api.get).toHaveBeenCalledWith('project-requests/5/attachments/')
+
+    const file = new File(['hello'], 'scope.pdf', { type: 'application/pdf' })
+    api.post.mockResolvedValueOnce({ data: { id: 12, original_name: 'scope.pdf' } })
+    await projectsApi.uploadProjectRequestAttachment(5, file)
+    const uploadCall = api.post.mock.calls[api.post.mock.calls.length - 1]
+    expect(uploadCall[0]).toBe('project-requests/5/attachments/')
+    expect(uploadCall[1]).toBeInstanceOf(FormData)
+    expect(uploadCall[1].get('file')).toBe(file)
+    expect(uploadCall[2]).toBeUndefined()
+
+    api.delete.mockResolvedValueOnce({ data: { id: 12 } })
+    await projectsApi.deleteProjectRequestAttachment(12)
+    expect(api.delete).toHaveBeenCalledWith('project-requests/attachments/12/')
+
+    api.get.mockResolvedValueOnce(new Blob())
+    await projectsApi.downloadProjectRequestAttachment(12)
+    expect(api.get).toHaveBeenCalledWith('project-requests/attachments/12/download/', {
+      responseType: 'blob',
+    })
+
+    api.get.mockResolvedValueOnce({ data: [{ id: 1, event_type: 'CREATED' }] })
+    await projectsApi.getProjectRequestEvents(5)
+    expect(api.get).toHaveBeenCalledWith('project-requests/5/events/')
+  })
+
+  it('TL project request create & action payloads match contract §13.1/§13.4', async () => {
+    api.post.mockResolvedValue({ data: { id: 5 } })
+
+    await projectsApi.createProjectRequest({
+      name: 'Portal',
+      description: 'Scope',
+      proposed_start_date: '2027-01-01',
+      proposed_target_end_date: '2027-03-01',
+      justification: 'Legacy alias input',
+      project_name: 'Legacy name alias',
+    })
+    expect(api.post).toHaveBeenCalledWith('project-requests/', {
+      name: 'Portal',
+      description: 'Scope',
+      proposed_start_date: '2027-01-01',
+      proposed_end_date: '2027-03-01',
+      business_justification: 'Legacy alias input',
+    })
+
+    // Approval and withdrawal send NO request body
+    await projectsApi.approveProjectRequest(5)
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/5/approve/')
+
+    await projectsApi.withdrawProjectRequest(5, 'ignored')
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/5/withdraw/')
+
+    // Reject & return trim mandatory reason / note
+    await projectsApi.rejectProjectRequest(5, '  Insufficient budget  ')
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/5/reject/', {
+      reason: 'Insufficient budget',
+    })
+    await expect(projectsApi.rejectProjectRequest(5, '   ')).rejects.toThrow(
+      'Rejection reason is required.'
+    )
+
+    await projectsApi.returnProjectRequest(5, { note: '  Clarify timeline  ' })
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/5/return/', {
+      note: 'Clarify timeline',
+    })
+    await expect(projectsApi.returnProjectRequest(5, '   ')).rejects.toThrow(
+      'Clarification note is required.'
+    )
+
+    // Resubmit works with no body OR with normalized optional content fields
+    await projectsApi.resubmitProjectRequest(5)
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/5/resubmit/')
+
+    await projectsApi.resubmitProjectRequest(5, {
+      name: 'Portal v2',
+      justification: 'Updated rationale',
+    })
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/5/resubmit/', {
+      name: 'Portal v2',
+      business_justification: 'Updated rationale',
+    })
+  })
+
+  it('TL project request allowlist strips unsupported fields across create, PATCH, and resubmit', async () => {
+    api.post.mockResolvedValue({ data: { id: 5 } })
+    api.patch.mockResolvedValue({ data: { id: 5 } })
+
+    const noisyFields = {
+      priority: 'High',
+      project_name: 'Legacy Snake',
+      projectName: 'Legacy Camel',
+      requestId: 99,
+      isResubmit: true,
+      unexpected_flag: true,
+    }
+
+    // Create allows only the 5 canonical fields (plus legacy aliases) and strips unsupported keys
+    await projectsApi.createProjectRequest({
+      name: 'Allowed Portal',
+      description: 'Scope',
+      proposed_start_date: '2027-01-01',
+      proposed_target_end_date: '2027-03-01',
+      justification: 'Legacy alias justification',
+      ...noisyFields,
+    })
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/', {
+      name: 'Allowed Portal',
+      description: 'Scope',
+      proposed_start_date: '2027-01-01',
+      proposed_end_date: '2027-03-01',
+      business_justification: 'Legacy alias justification',
+    })
+
+    // Partial PATCH keeps only supplied canonical/mapped fields and strips unsupported keys
+    await projectsApi.updateProjectRequest(5, {
+      name: 'Partial Name Only',
+      ...noisyFields,
+    })
+    expect(api.patch).toHaveBeenLastCalledWith('project-requests/5/', {
+      name: 'Partial Name Only',
+    })
+
+    // Resubmit keeps only optional canonical/mapped fields and strips unsupported keys
+    await projectsApi.resubmitProjectRequest(5, {
+      justification: 'Amended rationale',
+      ...noisyFields,
+    })
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/5/resubmit/', {
+      business_justification: 'Amended rationale',
+    })
+
+    // Resubmit with only unsupported keys omits body rather than sending empty or disallowed fields
+    await projectsApi.resubmitProjectRequest(5, noisyFields)
+    expect(api.post).toHaveBeenLastCalledWith('project-requests/5/resubmit/')
   })
 })

@@ -1,7 +1,13 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Calendar, CheckCircle, Send } from 'lucide-react'
 import { timesheetApi } from '../../services/api/index.js'
-import { formatInstantTime, getTimesheetErrorMessage, mapTimesheetApiError } from '../../utils/timesheetUtils.js'
+import {
+  COMPANY_TIMEZONE,
+  formatInstantTime,
+  getDateKeyInTimezone,
+  getTimesheetErrorMessage,
+  mapTimesheetApiError,
+} from '../../utils/timesheetUtils.js'
 
 /**
  * DiscrepancyFlagsList (Screen S7, TS-D-92, P5-A5, Contract §8.5 & §8.6)
@@ -11,7 +17,7 @@ import { formatInstantTime, getTimesheetErrorMessage, mapTimesheetApiError } fro
  * - NO manual close button (flags close only by approved matching corrections).
  * - Option A Reconciliation request modal/action (owner-only, hidden when pending).
  */
-export default function DiscrepancyFlagsList({ date = null, currentUser = null }) {
+export default function DiscrepancyFlagsList({ date = null, currentUser = null, companyTimezone = COMPANY_TIMEZONE }) {
   const [prevPropDate, setPrevPropDate] = useState(date)
   const [filterDate, setFilterDate] = useState(date || '')
   if (date !== prevPropDate) {
@@ -30,6 +36,31 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null }
   const [reconciliationFeedback, setReconciliationFeedback] = useState(null)
 
   const [reloadTick, setReloadTick] = useState(0)
+  const closeTimerRef = useRef(null)
+  const isMountedRef = useRef(true)
+  const isSubmittingReconciliationRef = useRef(false)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current)
+        closeTimerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!reconcilingFlag) return undefined
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !isSubmittingReconciliationRef.current) {
+        setReconcilingFlag(null)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [reconcilingFlag])
 
   const loadFlags = useCallback(() => {
     setIsLoading(true)
@@ -92,11 +123,13 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null }
 
   const handleSubmitReconciliation = async (e) => {
     e.preventDefault()
+    if (isSubmittingReconciliationRef.current || !reconcilingFlag) return
     if (!reconciliationReason.trim()) {
       setReconciliationFeedback({ type: 'error', message: 'Reason is required for reconciliation request.' })
       return
     }
 
+    isSubmittingReconciliationRef.current = true
     setIsSubmittingReconciliation(true)
     setReconciliationFeedback(null)
     try {
@@ -108,7 +141,12 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null }
         type: 'success',
         message: 'Reconciliation request submitted for TL review (Option A).',
       })
-      setTimeout(() => {
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current)
+      }
+      closeTimerRef.current = setTimeout(() => {
+        closeTimerRef.current = null
+        if (!isMountedRef.current) return
         setReconcilingFlag(null)
         void loadFlags()
       }, 1200)
@@ -127,6 +165,7 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null }
         })
       }
     } finally {
+      isSubmittingReconciliationRef.current = false
       setIsSubmittingReconciliation(false)
     }
   }
@@ -272,17 +311,57 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null }
                 </div>
                 <div>
                   <span className="block text-[10px] uppercase font-bold text-slate-400">Original Time</span>
-                  <span className="font-mono text-slate-700">{formatInstantTime(flag.original_instant) || '—'}</span>
+                  <span className="font-mono text-slate-700">{formatInstantTime(flag.original_instant, companyTimezone) || '—'}</span>
                 </div>
                 <div>
                   <span className="block text-[10px] uppercase font-bold text-slate-400">Corrected Time</span>
-                  <span className="font-mono font-bold text-slate-900">{formatInstantTime(flag.corrected_instant) || '—'}</span>
+                  <span className="font-mono font-bold text-slate-900">{formatInstantTime(flag.corrected_instant, companyTimezone) || '—'}</span>
                 </div>
                 <div>
                   <span className="block text-[10px] uppercase font-bold text-slate-400">Source Side</span>
                   <span className="font-semibold text-slate-700">{flag.side || '—'}</span>
                 </div>
               </div>
+
+              {(flag.source_attendance_id != null ||
+                flag.source_break_session_id != null ||
+                flag.source_log_id != null ||
+                flag.timesheet_session_id != null ||
+                flag.approved_submission_id != null ||
+                flag.resolved_by_correction_id != null) && (
+                <div className="flex flex-wrap gap-2 text-[11px] text-slate-600 mb-2">
+                  {flag.source_attendance_id != null && (
+                    <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
+                      Attendance #{flag.source_attendance_id}
+                    </span>
+                  )}
+                  {flag.source_break_session_id != null && (
+                    <span className="rounded bg-white px-2 py-0.5 border border-slate-200 font-semibold text-slate-800">
+                      BreakSession #{flag.source_break_session_id}
+                    </span>
+                  )}
+                  {flag.source_log_id != null && (
+                    <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
+                      Log #{flag.source_log_id}
+                    </span>
+                  )}
+                  {flag.timesheet_session_id != null && (
+                    <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
+                      Timesheet Session #{flag.timesheet_session_id}
+                    </span>
+                  )}
+                  {flag.approved_submission_id != null && (
+                    <span className="rounded bg-white px-2 py-0.5 border border-slate-200">
+                      Submission #{flag.approved_submission_id}
+                    </span>
+                  )}
+                  {flag.resolved_by_correction_id != null && (
+                    <span className="rounded bg-emerald-50 px-2 py-0.5 border border-emerald-200 text-emerald-800">
+                      Resolved by Correction #{flag.resolved_by_correction_id}
+                    </span>
+                  )}
+                </div>
+              )}
 
               <p className="text-slate-600 font-normal">
                 {flag.description || 'Attendance log correction detected after timesheet approval.'}
@@ -298,13 +377,13 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null }
                     <p className="text-[10px] text-slate-500">
                       {linkedRec.requested_at && (
                         <span>
-                          Requested: {String(linkedRec.requested_at).slice(0, 10)} {formatInstantTime(linkedRec.requested_at)}
+                          Requested: {getDateKeyInTimezone(linkedRec.requested_at, companyTimezone) || String(linkedRec.requested_at).slice(0, 10)} {formatInstantTime(linkedRec.requested_at, companyTimezone)}
                         </span>
                       )}
                       {linkedRec.requested_at && linkedRec.decided_at && <span> • </span>}
                       {linkedRec.decided_at && (
                         <span>
-                          Decided: {String(linkedRec.decided_at).slice(0, 10)} {formatInstantTime(linkedRec.decided_at)}
+                          Decided: {getDateKeyInTimezone(linkedRec.decided_at, companyTimezone) || String(linkedRec.decided_at).slice(0, 10)} {formatInstantTime(linkedRec.decided_at, companyTimezone)}
                         </span>
                       )}
                     </p>
@@ -323,9 +402,16 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null }
 
       {/* Option A Reconciliation Modal */}
       {reconcilingFlag && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reconciliation-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
-            <h4 className="text-base font-bold text-slate-900">Request Reconciliation (Option A)</h4>
+            <h4 id="reconciliation-modal-title" className="text-base font-bold text-slate-900">
+              Request Reconciliation (Option A)
+            </h4>
             <p className="text-xs text-slate-500 mt-1">
               Submit an explanation for Flag #{reconcilingFlag.id} ({reconcilingFlag.local_date}).
               Approved reconciliations do not alter timesheets (TS-D-92).
@@ -345,10 +431,11 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null }
 
             <form onSubmit={handleSubmitReconciliation} className="mt-4 space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+                <label htmlFor="reconciliation-reason" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
                   Reason / Context <span className="text-red-500">*</span>
                 </label>
                 <textarea
+                  id="reconciliation-reason"
                   rows={3}
                   value={reconciliationReason}
                   onChange={(e) => setReconciliationReason(e.target.value)}

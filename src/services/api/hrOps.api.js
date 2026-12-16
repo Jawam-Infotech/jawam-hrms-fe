@@ -1,6 +1,13 @@
 import api from './axios.js'
 import { HR_OPS_ENDPOINTS } from './endpoints.js'
 
+function requireNonEmptyReason(reason, message) {
+  if (typeof reason !== 'string' || !reason.trim()) {
+    throw new Error(message)
+  }
+  return reason.trim()
+}
+
 /**
  * HR Ops API Service
  * Implements verified backend endpoints for Work Items, Work Updates,
@@ -97,6 +104,49 @@ export const hrOpsApi = {
       { headers: { 'Content-Type': 'multipart/form-data' } }
     )
     return response.data
+  },
+
+  // Cancellation Requests (E3, E4, E15), Completion Decide (E6), Clarification Respond (E9)
+  getMyPendingCancellations: async () => {
+    const response = await api.get(HR_OPS_ENDPOINTS.cancellationsMine)
+    return response.data
+  },
+
+  decideCancellation: async (id, { action, reason } = {}) => {
+    const payload =
+      action === 'REJECT'
+        ? {
+            action,
+            reason: requireNonEmptyReason(
+              reason,
+              'A non-empty reason is required when rejecting a cancellation request.'
+            ),
+          }
+        : { action }
+    const response = await api.post(HR_OPS_ENDPOINTS.cancellationDecide(id), payload)
+    return response.data
+  },
+
+  withdrawCancellation: async (id, { reason } = {}) => {
+    const trimmedReason = requireNonEmptyReason(
+      reason,
+      'A non-empty reason is required to withdraw a cancellation request.'
+    )
+    const response = await api.post(HR_OPS_ENDPOINTS.cancellationWithdraw(id), {
+      reason: trimmedReason,
+    })
+    return response.data
+  },
+
+  decideCompletion: async (id, { outcome, reason } = {}) => {
+    const payload = reason !== undefined ? { outcome, reason } : { outcome }
+    const response = await api.post(HR_OPS_ENDPOINTS.completionDecide(id), payload)
+    return response.data
+  },
+
+  respondClarification: async (id, { response: answer } = {}) => {
+    const res = await api.post(HR_OPS_ENDPOINTS.clarificationRespond(id), { response: answer })
+    return res.data
   },
 
   // Evidence

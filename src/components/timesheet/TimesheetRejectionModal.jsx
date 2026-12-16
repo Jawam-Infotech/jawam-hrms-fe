@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AlertCircle, X } from 'lucide-react'
 
 export default function TimesheetRejectionModal({
@@ -11,6 +11,19 @@ export default function TimesheetRejectionModal({
 }) {
   const [reason, setReason] = useState('')
   const [validationError, setValidationError] = useState('')
+
+  useEffect(() => {
+    if (!isOpen || !submission) return undefined
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        setReason('')
+        setValidationError('')
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isOpen, submission, isSubmitting, onClose])
 
   if (!isOpen || !submission) return null
 
@@ -31,11 +44,18 @@ export default function TimesheetRejectionModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="rejection-modal-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-xs"
+    >
       <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl border border-slate-100">
         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
           <div>
-            <h3 className="text-lg font-bold text-[#111827]">Reject Timesheet Submission</h3>
+            <h3 id="rejection-modal-title" className="text-lg font-bold text-[#111827]">
+              Reject Timesheet Submission
+            </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Employee: <span className="font-semibold text-slate-700">{submission.employee_name || `Employee #${submission.employee_id}`}</span> • Date: <span className="font-semibold text-slate-700">{submission.date || submission.local_date}</span>
             </p>
@@ -44,6 +64,7 @@ export default function TimesheetRejectionModal({
             type="button"
             onClick={handleClose}
             disabled={isSubmitting}
+            aria-label="Close rejection modal"
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition"
           >
             <X className="h-5 w-5" />
@@ -59,10 +80,11 @@ export default function TimesheetRejectionModal({
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+            <label htmlFor="rejection-reason" className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
               Rejection Reason <span className="text-red-500">*</span>
             </label>
             <textarea
+              id="rejection-reason"
               rows={4}
               value={reason}
               onChange={(e) => {

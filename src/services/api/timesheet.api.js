@@ -1,14 +1,51 @@
 import api from './axios.js'
-import { TIMESHEET_ENDPOINTS } from './endpoints.js'
+import { COMPANY_SETTINGS_ENDPOINTS, TIMESHEET_ENDPOINTS } from './endpoints.js'
+
+/**
+ * Builds the exact contract decision payload for submission & correction decisions.
+ * APPROVE sends { action: 'APPROVE' } without reason; REJECT requires non-empty trimmed reason.
+ */
+function buildTimesheetDecisionPayload({ action, decision, reason } = {}) {
+  const act = String(action || decision || '').trim().toUpperCase()
+  if (act === 'REJECT') {
+    const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
+    if (!trimmedReason) {
+      throw new Error('Rejection reason is required.')
+    }
+    return { action: 'REJECT', reason: trimmedReason }
+  }
+  if (act !== 'APPROVE') {
+    throw new Error('Decision action must be APPROVE or REJECT.')
+  }
+  return { action: 'APPROVE' }
+}
 
 /**
  * Timesheet API Service
  * Implements all endpoints from frontend-api-contract.md
  */
 export const timesheetApi = {
-  // 1. Timezone Schedule
+  // 1. Company Settings & Timezone Schedule (§11)
+  getCompanySettings: async () => {
+    const response = await api.get(COMPANY_SETTINGS_ENDPOINTS.settings)
+    return response.data
+  },
+
+  updateCompanySettings: async (payload) => {
+    const response = await api.post(COMPANY_SETTINGS_ENDPOINTS.settings, payload)
+    return response.data
+  },
+
   getTimezoneSchedule: async () => {
-    const response = await api.get(TIMESHEET_ENDPOINTS.timezoneSchedule)
+    const response = await api.get(COMPANY_SETTINGS_ENDPOINTS.timezoneSchedule)
+    return response.data
+  },
+
+  updateTimezoneSchedule: async ({ effective_date, timezone }) => {
+    const response = await api.post(COMPANY_SETTINGS_ENDPOINTS.timezoneSchedule, {
+      effective_date,
+      timezone,
+    })
     return response.data
   },
 
@@ -61,15 +98,11 @@ export const timesheetApi = {
     return response.data
   },
 
-  decideSubmission: async (submissionId, { action, decision, reason } = {}) => {
-    const act = action || decision
+  decideSubmission: async (submissionId, payloadOptions = {}) => {
+    const payload = buildTimesheetDecisionPayload(payloadOptions)
     const response = await api.post(
       TIMESHEET_ENDPOINTS.submissionDecision(submissionId),
-      {
-        action: act,
-        decision: act,
-        reason: reason || undefined,
-      }
+      payload
     )
     return response.data
   },
@@ -98,15 +131,11 @@ export const timesheetApi = {
     return response.data
   },
 
-  decideCorrection: async (correctionId, { action, decision, reason } = {}) => {
-    const act = action || decision
+  decideCorrection: async (correctionId, payloadOptions = {}) => {
+    const payload = buildTimesheetDecisionPayload(payloadOptions)
     const response = await api.post(
       TIMESHEET_ENDPOINTS.correctionDecision(correctionId),
-      {
-        action: act,
-        decision: act,
-        reason: reason || undefined,
-      }
+      payload
     )
     return response.data
   },
@@ -117,8 +146,7 @@ export const timesheetApi = {
   },
 
   getDiscrepancies: async (params = {}) => {
-    const endpoint = TIMESHEET_ENDPOINTS.discrepancyFlags || TIMESHEET_ENDPOINTS.discrepancies
-    const response = await api.get(endpoint, { params })
+    const response = await api.get(TIMESHEET_ENDPOINTS.discrepancyFlags, { params })
     return response.data
   },
 
@@ -135,13 +163,11 @@ export const timesheetApi = {
     return response.data
   },
 
-  decideReconciliation: async (reconciliationId, { action, reason = '' } = {}) => {
+  decideReconciliation: async (reconciliationId, payloadOptions = {}) => {
+    const payload = buildTimesheetDecisionPayload(payloadOptions)
     const response = await api.post(
       TIMESHEET_ENDPOINTS.reconciliationDecision(reconciliationId),
-      {
-        action,
-        reason,
-      }
+      payload
     )
     return response.data
   },
@@ -171,11 +197,15 @@ export const timesheetApi = {
   },
 
   resolveMissingManagerFlag: async (flagId, { new_reporting_manager_id, note = '' }) => {
+    const trimmedNote = typeof note === 'string' ? note.trim() : ''
+    if (!trimmedNote) {
+      throw new Error('Resolution note is required.')
+    }
     const response = await api.post(
       TIMESHEET_ENDPOINTS.missingManagerResolve(flagId),
       {
         new_reporting_manager_id: Number(new_reporting_manager_id),
-        note,
+        note: trimmedNote,
       }
     )
     return response.data

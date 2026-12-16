@@ -72,4 +72,72 @@ describe('hrOpsApi service (C-01)', () => {
     await hrOpsApi.getCEOWorkload('2026-11-10')
     expect(api.get).toHaveBeenCalledWith('hr-ops/ceo/workload/', { params: { date: '2026-11-10' } })
   })
+
+  it('cancellations mine/decide/withdraw, completion decide, and clarification respond call E3/E4/E6/E9/E15', async () => {
+    api.get.mockResolvedValue({ data: [{ id: 31, directive_id: 11, status: 'PENDING', can_withdraw: true }] })
+    const mine = await hrOpsApi.getMyPendingCancellations()
+    expect(api.get).toHaveBeenCalledWith('hr-ops/cancellations/mine/')
+    expect(mine[0].can_withdraw).toBe(true)
+
+    api.post.mockResolvedValue({ data: { id: 31, directive_id: 11, source: 'APPROVED_REQUEST' } })
+    await hrOpsApi.decideCancellation(31, { action: 'APPROVE' })
+    expect(api.post).toHaveBeenCalledWith('hr-ops/cancellations/31/decide/', { action: 'APPROVE' })
+
+    api.post.mockResolvedValue({ data: { id: 31, directive_id: 11, status: 'REJECTED' } })
+    await hrOpsApi.decideCancellation(31, { action: 'REJECT', reason: 'Still required this week' })
+    expect(api.post).toHaveBeenCalledWith('hr-ops/cancellations/31/decide/', {
+      action: 'REJECT',
+      reason: 'Still required this week',
+    })
+
+    api.post.mockResolvedValue({ data: { id: 31, directive_id: 11, status: 'WITHDRAWN' } })
+    await hrOpsApi.withdrawCancellation(31, { reason: 'Resolved internally' })
+    expect(api.post).toHaveBeenCalledWith('hr-ops/cancellations/31/withdraw/', {
+      reason: 'Resolved internally',
+    })
+
+    api.post.mockResolvedValue({ data: { id: 11, status: 'REOPENED' } })
+    await hrOpsApi.decideCompletion(55, { outcome: 'REOPENED', reason: 'Missing Q4 attachment' })
+    expect(api.post).toHaveBeenCalledWith('hr-ops/completions/55/decide/', {
+      outcome: 'REOPENED',
+      reason: 'Missing Q4 attachment',
+    })
+
+    api.post.mockResolvedValue({ data: { id: 11, status: 'COMPLETED' } })
+    await hrOpsApi.decideCompletion(55, { outcome: 'APPROVED' })
+    expect(api.post).toHaveBeenCalledWith('hr-ops/completions/55/decide/', { outcome: 'APPROVED' })
+
+    api.post.mockResolvedValue({ data: { id: 5, response: 'Use FY26 numbers.' } })
+    await hrOpsApi.respondClarification(5, { response: 'Use FY26 numbers.' })
+    expect(api.post).toHaveBeenCalledWith('hr-ops/clarifications/5/respond/', {
+      response: 'Use FY26 numbers.',
+    })
+  })
+
+  it('enforces non-empty trimmed reason on cancellation REJECT (E3) and withdraw (E4)', async () => {
+    await expect(hrOpsApi.decideCancellation(31, { action: 'REJECT' })).rejects.toThrow(
+      /non-empty reason/i
+    )
+    await expect(hrOpsApi.decideCancellation(31, { action: 'REJECT', reason: '   ' })).rejects.toThrow(
+      /non-empty reason/i
+    )
+    await expect(hrOpsApi.withdrawCancellation(31)).rejects.toThrow(/non-empty reason/i)
+    await expect(hrOpsApi.withdrawCancellation(31, { reason: '  ' })).rejects.toThrow(
+      /non-empty reason/i
+    )
+    expect(api.post).not.toHaveBeenCalled()
+
+    api.post.mockResolvedValue({ data: { id: 31, directive_id: 11, status: 'REJECTED' } })
+    await hrOpsApi.decideCancellation(31, { action: 'REJECT', reason: '  Need deliverables  ' })
+    expect(api.post).toHaveBeenCalledWith('hr-ops/cancellations/31/decide/', {
+      action: 'REJECT',
+      reason: 'Need deliverables',
+    })
+
+    api.post.mockResolvedValue({ data: { id: 31, directive_id: 11, status: 'WITHDRAWN' } })
+    await hrOpsApi.withdrawCancellation(31, { reason: '  Withdrawing request  ' })
+    expect(api.post).toHaveBeenCalledWith('hr-ops/cancellations/31/withdraw/', {
+      reason: 'Withdrawing request',
+    })
+  })
 })

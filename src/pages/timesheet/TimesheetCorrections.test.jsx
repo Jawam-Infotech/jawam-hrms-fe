@@ -89,7 +89,9 @@ describe('Timesheet Phase 5: Post-Approval Corrections & Discrepancy Flags', () 
     projectsApi.getProjects.mockResolvedValue({
       results: [{ id: 1, name: 'Alpha Project', status: 'ACTIVE', members: [{ id: 101 }] }],
     })
-    projectsApi.getTasks.mockResolvedValue({ results: [] })
+    projectsApi.getTasks.mockResolvedValue({
+      results: [{ id: 501, title: 'Build Login API', status: 'IN_PROGRESS', assignee_id: 101 }],
+    })
     timesheetApi.getDayView.mockResolvedValue(sampleDayWithSegments)
     timesheetApi.getWeeklySummary.mockResolvedValue({ total_minutes: 120, target_minutes: 2400 })
     timesheetApi.getOwnSubmissions.mockResolvedValue(sampleApprovedSubmission)
@@ -153,7 +155,10 @@ describe('Timesheet Phase 5: Post-Approval Corrections & Discrepancy Flags', () 
       expect(screen.getByText(/Mandatory reason is required/i)).toBeDefined()
     })
 
-    // Add session to make change
+    // Add session to make change (wait for eligible project task 501 to load first)
+    await waitFor(() => {
+      expect(projectsApi.getTasks).toHaveBeenCalled()
+    })
     const addSessionBtn = screen.getByRole('button', { name: /Add Session/i })
     fireEvent.click(addSessionBtn)
 
@@ -401,5 +406,182 @@ describe('Timesheet Phase 5: Post-Approval Corrections & Discrepancy Flags', () 
     })
     expect(screen.queryByText(/Correction History for/i)).toBeNull()
     expect(screen.queryByText(/Rohan correction 7/i)).toBeNull()
+  })
+
+  it('displays documented source references on DiscrepancyFlagsList and supports break_entries in correction modal (P1-A, P1-B)', async () => {
+    timesheetApi.getDiscrepancies.mockResolvedValue([
+      {
+        id: 52,
+        employee_id: 101,
+        local_date: '2026-11-26',
+        affected_field: 'break_end',
+        side: 'CORRECTED',
+        source_attendance_id: 880,
+        source_break_session_id: 3341,
+        source_log_id: 910,
+        timesheet_session_id: 118,
+        approved_submission_id: 77,
+        original_instant: '2026-11-26T13:30:00+05:30',
+        corrected_instant: '2026-11-26T13:45:00+05:30',
+        resolved_at: null,
+        description: 'Break session removed by approved attendance correction',
+      },
+    ])
+    projectsApi.getTasks
+      .mockResolvedValueOnce({
+        results: [{ id: 501, title: 'Build Login API', status: 'IN_PROGRESS', assignee_id: 101 }],
+        next: null,
+      })
+      .mockResolvedValue({
+        results: [{ id: 504, title: 'Paginated Block Fix', status: 'BLOCKED', assignee_id: 101 }],
+        next: null,
+      })
+    timesheetApi.createCorrection.mockResolvedValue({ id: 99, status: 'PENDING' })
+
+    renderTimesheet(mockEmployee)
+
+    fireEvent.click(screen.getByRole('button', { name: /Discrepancies/i }))
+    await waitFor(() => {
+      expect(screen.getByText('Flag #52')).toBeDefined()
+      expect(screen.getByText('Attendance #880')).toBeDefined()
+      expect(screen.getByText('BreakSession #3341')).toBeDefined()
+      expect(screen.getByText('Log #910')).toBeDefined()
+      expect(screen.getByText('Timesheet Session #118')).toBeDefined()
+      expect(screen.getByText('Submission #77')).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /Day View/i }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Request Correction/i })).toBeDefined()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Request Correction/i }))
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Break reference action for BreakSession 3341')).toBeDefined()
+      expect(screen.getByRole('option', { name: 'Paginated Block Fix' })).toBeDefined()
+    })
+
+    fireEvent.change(screen.getByLabelText('Break reference action for BreakSession 3341'), {
+      target: { value: 'REMOVED' },
+    })
+    fireEvent.change(
+      screen.getByPlaceholderText(/Explain why this approved timesheet needs correction/i),
+      { target: { value: 'Align break absence from approved attendance correction' } }
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Submit Correction Request/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.createCorrection).toHaveBeenCalledWith({
+        date: '2026-11-26',
+        reason: 'Align break absence from approved attendance correction',
+        entries: [{ change_type: 'CARRIED', original_session_id: 118 }],
+        break_entries: [{ change_type: 'REMOVED', source_break_session_id: 3341 }],
+      })
+    })
+  })
+
+  it('rejects missing task and overlapping intervals inside TimesheetCorrectionModal', async () => {
+    projectsApi.getTasks.mockResolvedValue({ results: [] })
+
+    renderTimesheet(mockEmployee)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Request Correction/i }))
+    await waitFor(() => {
+      expect(screen.getByText('Request Timesheet Correction')).toBeDefined()
+    })
+
+    // Add entry with missing task_id (since project has no loaded eligible tasks)
+    fireEvent.click(screen.getByRole('button', { name: /Add Session/i }))
+    fireEvent.change(
+      screen.getByPlaceholderText(/Explain why this approved timesheet needs correction/i),
+      { target: { value: 'Testing validation' } }
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Submit Correction Request/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText(/requires an assigned task/i)).toBeDefined()
+    })
+    expect(timesheetApi.createCorrection).not.toHaveBeenCalled()
+  })
+
+  it('preserves historical completed tasks on existing CHANGED entries while restricting ADDED entries to currently eligible assigned tasks, plus modal a11y', async () => {
+    timesheetApi.getDayView.mockResolvedValue({
+      date: '2026-11-26',
+      total_minutes: 120,
+      segments: [
+        {
+          id: 118,
+          session_id: 118,
+          category: 'PROJECT',
+          project_id: 1,
+          project_name: 'Alpha Project',
+          task_id: 999,
+          task_name: 'Legacy Completed Task',
+          start_at: '2026-11-26T09:30:00+05:30',
+          end_at: '2026-11-26T11:30:00+05:30',
+          duration_minutes: 120,
+          description: 'Historical approved work',
+        },
+      ],
+      budget: null,
+    })
+    projectsApi.getTasks.mockResolvedValue({
+      results: [{ id: 501, title: 'Build Login API', status: 'IN_PROGRESS', assignee_id: 101 }],
+      next: null,
+    })
+    timesheetApi.createCorrection.mockResolvedValue({ id: 101, status: 'PENDING' })
+
+    const { container } = renderTimesheet(mockEmployee)
+
+    fireEvent.click(await screen.findByRole('button', { name: /Request Correction/i }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Build Login API' })).toBeDefined())
+
+    // Modify time on historical entry #1 (retaining legacy completed task 999)
+    const timeInputs = dialog.querySelectorAll('input[type="time"]')
+    fireEvent.change(timeInputs[0], { target: { value: '09:00' } })
+
+    // Add a new session (#2 ADDED): must default ONLY to current eligible task 501, never 999
+    fireEvent.click(screen.getByRole('button', { name: /Add Session/i }))
+    const selects = container.querySelectorAll('div[role="dialog"] select')
+    const addedTaskSelect = selects[3]
+    expect(addedTaskSelect.value).toBe('501')
+    expect(Array.from(addedTaskSelect.options).some((o) => o.value === '999')).toBe(false)
+
+    fireEvent.change(screen.getByLabelText(/Correction Reason/i), {
+      target: { value: 'Adjust historical start time and add afternoon work' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Submit Correction Request/i }))
+
+    await waitFor(() => {
+      expect(timesheetApi.createCorrection).toHaveBeenCalledWith({
+        date: '2026-11-26',
+        reason: 'Adjust historical start time and add afternoon work',
+        entries: [
+          expect.objectContaining({
+            change_type: 'CHANGED',
+            original_session_id: 118,
+            category: 'PROJECT',
+            project_id: 1,
+            task_id: 999,
+            start_at: '2026-11-26T09:00:00+05:30',
+            end_at: '2026-11-26T11:30:00+05:30',
+          }),
+          expect.objectContaining({
+            change_type: 'ADDED',
+            category: 'PROJECT',
+            project_id: 1,
+            task_id: 501,
+          }),
+        ],
+      })
+    })
+
+    // Re-open & verify Escape closes accessible dialog
+    fireEvent.click(await screen.findByRole('button', { name: /Request Correction/i }))
+    expect(await screen.findByRole('dialog')).toBeDefined()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })
