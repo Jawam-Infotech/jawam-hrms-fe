@@ -86,4 +86,91 @@ describe('CorrectionRequestReviewModal', () => {
       expect(screen.queryByDisplayValue('10:00')).toBeNull()
     })
   })
+
+  it('displays backend detail on HTTP 409 discrepancy_records_unavailable without closing, showing success, losing form edits, or leaving loading stuck', async () => {
+    const conflictError = {
+      message: 'Request failed with status code 409',
+      response: {
+        status: 409,
+        data: {
+          code: 'discrepancy_records_unavailable',
+          detail: 'Timesheet discrepancy records are unavailable; retry shortly.',
+        },
+      },
+    }
+    const onApprove = vi.fn().mockRejectedValueOnce(conflictError)
+    const onReject = vi.fn().mockRejectedValueOnce({
+      message: 'Request failed with status code 409',
+      response: {
+        status: 409,
+        data: {
+          code: 'discrepancy_records_unavailable',
+        },
+      },
+    })
+    const onClose = vi.fn()
+    const onSuccess = vi.fn()
+
+    render(
+      <CorrectionRequestReviewModal
+        isOpen
+        correctionRequest={{
+          ...request(9, '2026-11-27T09:00:00+05:30', '2026-11-27T18:00:00+05:30'),
+          break_items: [
+            {
+              id: 31,
+              proposed_break_start: '2026-11-27T13:00:00+05:30',
+              proposed_break_end: '2026-11-27T13:30:00+05:30',
+            },
+          ],
+        }}
+        onApprove={onApprove}
+        onReject={onReject}
+        onClose={onClose}
+        onSuccess={onSuccess}
+      />,
+    )
+
+    fireEvent.change(await screen.findByDisplayValue('09:00'), { target: { value: '09:15' } })
+    fireEvent.change(screen.getByDisplayValue('18:00'), { target: { value: '18:30' } })
+    fireEvent.change(screen.getByDisplayValue('13:30'), { target: { value: '13:45' } })
+    fireEvent.change(screen.getByPlaceholderText('Add a comment...'), {
+      target: { value: 'Verified shift adjustment' },
+    })
+
+    // 1. Approve fails with HTTP 409 + backend detail
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Timesheet discrepancy records are unavailable; retry shortly.'),
+      ).toBeTruthy()
+    })
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('09:15')).toBeTruthy()
+    expect(screen.getByDisplayValue('18:30')).toBeTruthy()
+    expect(screen.getByDisplayValue('13:45')).toBeTruthy()
+    expect(screen.getByDisplayValue('Verified shift adjustment')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Approve' }).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Reject' }).disabled).toBe(false)
+    expect(screen.getByRole('button', { name: 'Cancel' }).disabled).toBe(false)
+
+    // 2. Reject fails with HTTP 409 when detail is omitted -> displays safe fallback instead of Axios 409 text
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Attendance discrepancy records are currently unavailable. Please try again.',
+        ),
+      ).toBeTruthy()
+    })
+    expect(screen.queryByText(/Request failed with status code 409/i)).toBeNull()
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByDisplayValue('09:15')).toBeTruthy()
+    expect(screen.getByDisplayValue('Verified shift adjustment')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Reject' }).disabled).toBe(false)
+  })
 })

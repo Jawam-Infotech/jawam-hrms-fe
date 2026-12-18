@@ -8,6 +8,7 @@ import {
 } from 'lucide-react'
 
 import Button from '../ui/Button.jsx'
+import { getAttendanceCorrectionErrorMessage } from '../../utils/apiErrorMessage.js'
 
 function formatDisplayTime(value) {
   if (!value) return '--'
@@ -187,6 +188,7 @@ function CorrectionRequestReviewModal({
   )
 
   const handleApprove = async () => {
+    if (isSubmitting) return
     if (correctionRequest?.status !== 'PENDING') {
       setReviewCommentError(
         'This correction request has already been reviewed.',
@@ -220,8 +222,10 @@ function CorrectionRequestReviewModal({
       onClose()
     } catch (error) {
       setReviewCommentError(
-        error?.message ||
+        getAttendanceCorrectionErrorMessage(
+          error,
           'Failed to approve correction request.',
+        ),
       )
     } finally {
       setIsSubmitting(false)
@@ -229,6 +233,7 @@ function CorrectionRequestReviewModal({
   }
 
   const handleReject = async () => {
+    if (isSubmitting) return
     if (correctionRequest?.status !== 'PENDING') {
       setReviewCommentError(
         'This correction request has already been reviewed.',
@@ -261,8 +266,10 @@ function CorrectionRequestReviewModal({
       onClose()
     } catch (error) {
       setReviewCommentError(
-        error?.message ||
+        getAttendanceCorrectionErrorMessage(
+          error,
           'Failed to reject correction request.',
+        ),
       )
     } finally {
       setIsSubmitting(false)

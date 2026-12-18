@@ -185,6 +185,14 @@ async function getAttendanceById(attendanceId) {
   return data
 }
 
+async function correctAttendance(attendanceId, payload) {
+  const { data } = await api.patch(
+    ATTENDANCE_ENDPOINTS.correct(attendanceId),
+    payload,
+  )
+  return data
+}
+
 async function correctAttendanceBulk(attendanceId, payload) {
   const { data } = await api.patch(
     ATTENDANCE_ENDPOINTS.correctionBulk(attendanceId),
@@ -220,6 +228,7 @@ export {
   overrideAttendance,
   getTodayAttendance,
   getAttendanceById,
+  correctAttendance,
   correctAttendanceBulk,
   createCorrectionRequest,
   getCorrectionRequests,

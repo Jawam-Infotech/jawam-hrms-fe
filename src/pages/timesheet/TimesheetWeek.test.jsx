@@ -17,6 +17,7 @@ vi.mock('../../services/api/index.js', () => ({
   },
   timesheetApi: {
     getEmployeeDashboard: vi.fn(),
+    getCompanySettings: vi.fn(),
     getDayView: vi.fn(),
     getWeeklySummary: vi.fn(),
     createSession: vi.fn(),
@@ -70,6 +71,7 @@ describe('Timesheet Phase 4: Week View & Target Summary', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-26' })
+    timesheetApi.getCompanySettings.mockResolvedValue({ company_timezone: 'Asia/Kolkata' })
     projectsApi.getProjects.mockResolvedValue({ results: sampleProjects })
     projectsApi.getTasks.mockResolvedValue({ results: [] })
     timesheetApi.getDayView.mockResolvedValue({

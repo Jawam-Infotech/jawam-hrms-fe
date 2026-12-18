@@ -3,11 +3,18 @@ import { AlertCircle, CheckCircle2, RefreshCw, ShieldCheck, UserCheck, Users } f
 import { timesheetApi } from '../../services/api/index.js'
 import { getEmployees } from '../../services/api/employee.api.js'
 import {
-  COMPANY_TIMEZONE,
   formatInstantTime,
   getDateKeyInTimezone,
   getTimesheetErrorMessage,
+  isValidTimesheetTimezone,
 } from '../../utils/timesheetUtils.js'
+
+function formatGovernanceTimestamp(iso, timeZone) {
+  if (!iso || !isValidTimesheetTimezone(timeZone)) return ''
+  const datePart = getDateKeyInTimezone(iso, timeZone) || String(iso).slice(0, 10)
+  const timePart = formatInstantTime(iso, timeZone)
+  return timePart ? `${datePart} ${timePart}` : datePart
+}
 
 /**
  * TimesheetGovernancePanel (H-07)
@@ -16,7 +23,7 @@ import {
  *        (POST /timesheet/designations/{id}/confirm/) via one-click or ID,
  *        view & resolve Missing Manager Flags (POST /timesheet/missing-manager-flags/{id}/resolve/).
  */
-export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }) {
+export default function TimesheetGovernancePanel({ isHR = false, isCEO = false, companyTimezone = null }) {
   const [users, setUsers] = useState([])
   const [usersLoadError, setUsersLoadError] = useState(null)
   const [designations, setDesignations] = useState([])
@@ -503,11 +510,11 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
                         {' → '}
                         Designee: <strong>{d.designee_name || resolveUserName(d.designee_id)}</strong>
                       </p>
-                      {(d.created_at || d.confirmed_at) && (
+                      {(d.created_at || d.confirmed_at) && isValidTimesheetTimezone(companyTimezone) && (
                         <p className="text-[11px] text-slate-500">
-                          {d.created_at && `Created: ${getDateKeyInTimezone(d.created_at, COMPANY_TIMEZONE) || String(d.created_at).slice(0, 10)} ${formatInstantTime(d.created_at, COMPANY_TIMEZONE)}`}
+                          {d.created_at && `Created: ${formatGovernanceTimestamp(d.created_at, companyTimezone)}`}
                           {d.created_at && d.confirmed_at && ' • '}
-                          {d.confirmed_at && `Confirmed: ${getDateKeyInTimezone(d.confirmed_at, COMPANY_TIMEZONE) || String(d.confirmed_at).slice(0, 10)} ${formatInstantTime(d.confirmed_at, COMPANY_TIMEZONE)}`}
+                          {d.confirmed_at && `Confirmed: ${formatGovernanceTimestamp(d.confirmed_at, companyTimezone)}`}
                         </p>
                       )}
                     </div>
@@ -605,9 +612,9 @@ export default function TimesheetGovernancePanel({ isHR = false, isCEO = false }
                         {isResolved ? 'RESOLVED' : 'OPEN'}
                       </span>
                     </div>
-                    {flag.detected_at && (
+                    {flag.detected_at && isValidTimesheetTimezone(companyTimezone) && (
                       <span className="text-[11px] text-slate-500">
-                        Detected: {getDateKeyInTimezone(flag.detected_at, COMPANY_TIMEZONE) || flag.detected_at.slice(0, 10)} {formatInstantTime(flag.detected_at, COMPANY_TIMEZONE)}
+                        Detected: {formatGovernanceTimestamp(flag.detected_at, companyTimezone)}
                       </span>
                     )}
                   </div>

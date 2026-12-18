@@ -14,6 +14,7 @@ import {
   formatMinutes,
   getAllowedTimesheetCategories,
   getCivilDayHeaderDetails,
+  getCompanyTodayDateString,
   getDateKeyInTimezone,
   getDefaultTimesheetCategory,
   getSessionMinutesOnDate,
@@ -21,6 +22,7 @@ import {
   getTimesheetErrorMessage,
   getTimezoneOffsetForZone,
   getWeekDatesInCivilCalendar,
+  getWeekDatesInTimezone,
   isActiveProjectMember,
   isTimesheetCategoryAllowedForRole,
   isValidIsoDate,
@@ -30,6 +32,7 @@ import {
   resolveTimesheetSessionWindow,
   resolveZonedDateTime,
   shouldRefreshOnDirectiveError,
+  TIMESHEET_ERROR_MESSAGES,
   DEFAULT_TIMEZONE_OFFSET,
 } from './timesheetUtils.js'
 
@@ -478,5 +481,127 @@ describe('timesheetUtils', () => {
       role: 'CEO',
     })
     expect(ceoTasks).toEqual([])
+  })
+
+  it('F6: maps all newly added Timesheet API contract error codes and falls back safely for unmapped/unknown codes', () => {
+    const newlyMappedCodes = [
+      'missing_instant',
+      'end_not_after_start',
+      'future_date',
+      'ceo_project_refused',
+      'project_and_task_required',
+      'project_not_found',
+      'task_not_found',
+      'task_not_in_project',
+      'task_not_assigned',
+      'hr_category_only',
+      'hr_category_no_project',
+      'ceo_only_category',
+      'governance_no_project',
+      'day_locked',
+      'referenced_by_submission',
+      'date_required',
+      'snapshot_integrity',
+      'unknown_action',
+      'correction_raise_forbidden',
+      'invalid_entry',
+      'no_approved_submission',
+      'naive_datetime',
+      'entry_outside_date',
+      'unknown_change_type',
+      'added_has_original',
+      'unknown_original',
+      'duplicate_entry',
+      'unknown_break_change',
+      'break_reference_required',
+      'duplicate_break_entry',
+      'unknown_break',
+      'break_outside_date',
+      'invalid_status',
+      'flag_closed',
+      'listing_forbidden',
+      'subject_not_ceo_report',
+      'subject_not_tl',
+      'designee_not_active_tl',
+      'designee_is_subject',
+      'not_proposed',
+      'invalid_resolution',
+      'not_active',
+      'candidate_is_employee',
+      'candidate_not_found',
+      'candidate_inactive',
+      'candidate_not_team_lead',
+    ]
+
+    for (const code of newlyMappedCodes) {
+      expect(TIMESHEET_ERROR_MESSAGES[code]).toBeTypeOf('string')
+      expect(TIMESHEET_ERROR_MESSAGES[code].length).toBeGreaterThan(0)
+      const err = { response: { status: 400, data: { code, detail: 'Raw backend detail' } } }
+      expect(getTimesheetErrorMessage(err, 'Fallback error')).toBe(TIMESHEET_ERROR_MESSAGES[code])
+      expect(extractApiErrorInfo(err, 'Fallback error').message).toBe(TIMESHEET_ERROR_MESSAGES[code])
+    }
+
+    // Ambiguous/unmapped codes and unknown codes safely preserve backend detail or fallback message
+    for (const unmappedCode of ['break_still_exists', 'break_not_deleted', 'reporting_manager_rejected', 'unrecognized_code']) {
+      expect(TIMESHEET_ERROR_MESSAGES[unmappedCode]).toBeUndefined()
+      expect(
+        getTimesheetErrorMessage(
+          { response: { status: 400, data: { code: unmappedCode, detail: 'Authoritative backend detail.' } } },
+          'Safe fallback'
+        )
+      ).toBe('Authoritative backend detail.')
+    }
+
+    expect(getTimesheetErrorMessage({ response: { status: 500 } }, 'Safe fallback')).toBe('Safe fallback')
+    expect(getTimesheetErrorMessage(null, 'Safe fallback')).toBe('Safe fallback')
+  })
+
+  it('F3: never silently falls back to Asia/Kolkata when timezone config is missing/unloaded, uses configured zone for today/date-keys/weeks, and preserves +05:30 timestamp serialization (§5.6)', () => {
+    const utcBoundary = new Date('2026-12-01T03:00:00Z') // 2026-12-01 08:30 IST, but 2026-11-30 22:00 America/New_York
+    const sampleIso = '2026-12-01T03:00:00Z'
+
+    // 1. Settings missing / null / empty / undefined must fail closed without silent Asia/Kolkata fallback
+    for (const missingTz of [null, '', undefined, 'Invalid/Zone']) {
+      expect(getCompanyTodayDateString(missingTz, utcBoundary)).toBeNull()
+      expect(getDateKeyInTimezone(sampleIso, missingTz)).toBeNull()
+      expect(getWeekDatesInTimezone(utcBoundary, missingTz)).toEqual([])
+      expect(getTimePartsInTimezone(sampleIso, missingTz)).toBeNull()
+      expect(getTimezoneOffsetForZone(missingTz, '2026-12-01')).toBeNull()
+    }
+    for (const missingExplicitTz of [null, '', 'Invalid/Zone']) {
+      expect(formatInstantTime(sampleIso, missingExplicitTz)).toBe('')
+      expect(formatInstantRange(sampleIso, '2026-12-01T04:00:00Z', missingExplicitTz)).toBe('')
+      expect(combineDateAndTime('2026-12-01', '09:30', missingExplicitTz)).toBeNull()
+    }
+
+    const cardsWithoutZone = computeTimelineCardsLayout(
+      [{ id: 'seg-no-tz', start_at: sampleIso, end_at: '2026-12-01T04:00:00Z', duration_minutes: 60 }],
+      80,
+      null,
+      0
+    )
+    expect(cardsWithoutZone[0].cardZone).toBeNull()
+    expect(cardsWithoutZone[0].startHour).toBe(0)
+
+    // 2. Configured company IANA timezone drives company-local today, date keys, and week boundaries
+    expect(getCompanyTodayDateString('America/New_York', utcBoundary)).toBe('2026-11-30')
+    expect(getCompanyTodayDateString('Asia/Kolkata', utcBoundary)).toBe('2026-12-01')
+    expect(getDateKeyInTimezone(sampleIso, 'America/New_York')).toBe('2026-11-30')
+    // 2026-11-30 is Monday -> week starts 2026-11-30 in America/New_York (whereas Dec 1 in IST spans same Mon..Sun)
+    const sundayRollover = new Date('2026-12-06T20:00:00Z') // Mon 2026-12-07 01:30 IST, Sun 2026-12-06 15:00 NY
+    expect(getWeekDatesInTimezone(sundayRollover, 'America/New_York')[0]).toBe('2026-11-30')
+    expect(getWeekDatesInTimezone(sundayRollover, 'Asia/Kolkata')[0]).toBe('2026-12-07')
+    expect(getTimePartsInTimezone(sampleIso, 'America/New_York')).toEqual({
+      hour: 22,
+      minute: 0,
+      hhmm: '22:00',
+    })
+
+    // 3. Separate §5.6 API timestamp serialization convention (+05:30 / Asia/Kolkata) remains unchanged
+    expect(DEFAULT_TIMEZONE_OFFSET).toBe('+05:30')
+    expect(combineDateAndTime('2026-11-26', '09:30')).toBe('2026-11-26T09:30:00+05:30')
+    expect(combineDateAndTime('2026-11-26', '09:30', '+05:30')).toBe('2026-11-26T09:30:00+05:30')
+    // Existing HR Ops 1-arg formatter call (undefined 2nd arg) also preserved
+    expect(formatInstantTime(sampleIso)).toContain('8:30')
   })
 })
