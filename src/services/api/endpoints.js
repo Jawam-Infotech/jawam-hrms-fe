@@ -85,6 +85,7 @@ const ATTENDANCE_ENDPOINTS = {
   summary: 'attendance/summary/',
   byId: (attendanceId) => `attendance/${attendanceId}/`,
   override: (attendanceId) => `attendance/${attendanceId}/override/`,
+  correct: (attendanceId) => `attendance/${attendanceId}/correct/`,
   calendar: 'attendance/me/calendar/',
   correctionRequests: 'attendance/correction-requests/',
   allCorrectionRequests: 'attendance/correction-requests/all/',

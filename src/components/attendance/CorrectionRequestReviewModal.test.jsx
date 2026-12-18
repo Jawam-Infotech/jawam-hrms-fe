@@ -133,6 +133,7 @@ describe('CorrectionRequestReviewModal', () => {
 
     fireEvent.change(await screen.findByDisplayValue('09:00'), { target: { value: '09:15' } })
     fireEvent.change(screen.getByDisplayValue('18:00'), { target: { value: '18:30' } })
+    fireEvent.change(screen.getByDisplayValue('13:30'), { target: { value: '13:45' } })
     fireEvent.change(screen.getByPlaceholderText('Add a comment...'), {
       target: { value: 'Verified shift adjustment' },
     })
@@ -149,6 +150,7 @@ describe('CorrectionRequestReviewModal', () => {
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByDisplayValue('09:15')).toBeTruthy()
     expect(screen.getByDisplayValue('18:30')).toBeTruthy()
+    expect(screen.getByDisplayValue('13:45')).toBeTruthy()
     expect(screen.getByDisplayValue('Verified shift adjustment')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Approve' }).disabled).toBe(false)
     expect(screen.getByRole('button', { name: 'Reject' }).disabled).toBe(false)

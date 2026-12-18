@@ -13,6 +13,7 @@ import {
   getEmployeeAttendanceSummary as getEmployeeAttendanceSummaryRequest,
   getMyAttendanceCalendar as getMyAttendanceCalendarRequest,
   getAttendanceById as getAttendanceByIdRequest,
+  correctAttendance as correctAttendanceRequest,
   correctAttendanceBulk as correctAttendanceBulkRequest,
   createCorrectionRequest as createCorrectionRequestRequest,
   getCorrectionRequests as getCorrectionRequestsRequest,
@@ -52,6 +53,10 @@ async function endBreak() {
 
 async function getAttendanceById(attendanceId) {
   return await getAttendanceByIdRequest(attendanceId)
+}
+
+async function correctAttendance(attendanceId, payload) {
+  return await correctAttendanceRequest(attendanceId, payload)
 }
 
 async function correctAttendanceBulk(attendanceId, payload) {
@@ -235,6 +240,7 @@ export {
   getEmployeeAttendanceSummary,
   getMyAttendanceCalendar,
   getAttendanceById,
+  correctAttendance,
   correctAttendanceBulk,
   createCorrectionRequest,
   getCorrectionRequests,

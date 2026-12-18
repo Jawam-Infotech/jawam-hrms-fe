@@ -466,14 +466,14 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     })
   })
 
-  it('displays incomplete_break notice when backend returns incomplete_break warning (L-02)', async () => {
+  it('displays incomplete_break notice when backend returns incomplete_break warning as plain string alongside over_budget without blocking submission (L-02)', async () => {
     timesheetApi.getDayView.mockResolvedValue({
       date: '2026-12-01',
-      total_minutes: 240,
+      total_minutes: 540,
       budget: {
         budget_minutes: 480,
-        logged_minutes: 240,
-        warnings: ['incomplete_break'],
+        logged_minutes: 540,
+        warnings: ['incomplete_break', 'over_budget'],
       },
       segments: [],
     })
@@ -482,7 +482,10 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Notice: Incomplete Break/i)).toBeDefined()
+      expect(screen.getByText(/Informational Notice: Over Budget/i)).toBeDefined()
     })
+    expect(screen.queryByText(/Failed to load day timesheet/i)).toBeNull()
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
   })
 
   it('displays Budget Unavailable / Not Configured on HTTP 200 company_settings_not_configured or null budget without triggering Missing Attendance or blocking submission', async () => {
@@ -1221,6 +1224,7 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     const { unmount } = renderTimesheet()
     await waitFor(() => {
       expect(screen.getByText(/November 26, 2026/i)).toBeDefined()
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
     })
     const nov26CallsBeforeRollover = timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-26').length
 
