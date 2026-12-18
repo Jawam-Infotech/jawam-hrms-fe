@@ -2,12 +2,19 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Calendar, CheckCircle, Send } from 'lucide-react'
 import { timesheetApi } from '../../services/api/index.js'
 import {
-  COMPANY_TIMEZONE,
   formatInstantTime,
   getDateKeyInTimezone,
   getTimesheetErrorMessage,
+  isValidTimesheetTimezone,
   mapTimesheetApiError,
 } from '../../utils/timesheetUtils.js'
+
+function formatFlagRecTimestamp(iso, timeZone) {
+  if (!iso || !isValidTimesheetTimezone(timeZone)) return '—'
+  const datePart = getDateKeyInTimezone(iso, timeZone) || String(iso).slice(0, 10)
+  const timePart = formatInstantTime(iso, timeZone)
+  return timePart ? `${datePart} ${timePart}` : datePart
+}
 
 /**
  * DiscrepancyFlagsList (Screen S7, TS-D-92, P5-A5, Contract §8.5 & §8.6)
@@ -17,7 +24,7 @@ import {
  * - NO manual close button (flags close only by approved matching corrections).
  * - Option A Reconciliation request modal/action (owner-only, hidden when pending).
  */
-export default function DiscrepancyFlagsList({ date = null, currentUser = null, companyTimezone = COMPANY_TIMEZONE }) {
+export default function DiscrepancyFlagsList({ date = null, currentUser = null, companyTimezone = null }) {
   const [prevPropDate, setPrevPropDate] = useState(date)
   const [filterDate, setFilterDate] = useState(date || '')
   if (date !== prevPropDate) {
@@ -377,13 +384,13 @@ export default function DiscrepancyFlagsList({ date = null, currentUser = null, 
                     <p className="text-[10px] text-slate-500">
                       {linkedRec.requested_at && (
                         <span>
-                          Requested: {getDateKeyInTimezone(linkedRec.requested_at, companyTimezone) || String(linkedRec.requested_at).slice(0, 10)} {formatInstantTime(linkedRec.requested_at, companyTimezone)}
+                          Requested: {formatFlagRecTimestamp(linkedRec.requested_at, companyTimezone)}
                         </span>
                       )}
                       {linkedRec.requested_at && linkedRec.decided_at && <span> • </span>}
                       {linkedRec.decided_at && (
                         <span>
-                          Decided: {getDateKeyInTimezone(linkedRec.decided_at, companyTimezone) || String(linkedRec.decided_at).slice(0, 10)} {formatInstantTime(linkedRec.decided_at, companyTimezone)}
+                          Decided: {formatFlagRecTimestamp(linkedRec.decided_at, companyTimezone)}
                         </span>
                       )}
                     </p>

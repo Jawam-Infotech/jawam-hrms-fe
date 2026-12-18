@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserRouter } from 'react-router-dom'
 import { UserContext } from '../../context/UserContext.jsx'
 import Timesheet from './Timesheet.jsx'
+import { createReviewDecisionHandlers } from '../../utils/timesheetUtils.js'
 
 vi.mock('../../layouts/DashboardLayout', () => ({
   default: ({ children }) => <div data-testid="dashboard-layout">{children}</div>,
@@ -17,6 +18,7 @@ vi.mock('../../services/api/index.js', () => ({
   },
   timesheetApi: {
     getEmployeeDashboard: vi.fn(),
+    getCompanySettings: vi.fn(),
     getDayView: vi.fn(),
     getWeeklySummary: vi.fn(),
     createSession: vi.fn(),
@@ -25,6 +27,8 @@ vi.mock('../../services/api/index.js', () => ({
     getOwnSubmissions: vi.fn(),
     getApprovalQueue: vi.fn(),
     getCorrections: vi.fn(),
+    createCorrection: vi.fn(),
+    withdrawCorrection: vi.fn(),
     getReconciliations: vi.fn(),
     decideSubmission: vi.fn(),
     decideCorrection: vi.fn(),
@@ -139,6 +143,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     getEmployeeById.mockReset()
     getEmployeeById.mockResolvedValue(null)
     timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-26' })
+    timesheetApi.getCompanySettings.mockResolvedValue({ company_timezone: 'Asia/Kolkata' })
     projectsApi.getProjects.mockResolvedValue({ results: [] })
     projectsApi.getTasks.mockResolvedValue({ results: [] })
     timesheetApi.getDayView.mockResolvedValue(sampleDayWithSessions)
@@ -415,6 +420,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         employee_name: 'Dev Meera',
         date: '2026-11-26',
         status: 'PENDING',
+        can_decide: true,
         reason: 'Adjusted deployment time',
         entries: [
           {
@@ -469,6 +475,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         local_date: '2026-11-10',
         discrepancy_flag_id: 12,
         status: 'PENDING',
+        can_decide: true,
         reason: 'Checked out late for production hotfix',
       },
     ])
@@ -630,6 +637,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         local_date: '2026-12-01',
         discrepancy_flag_id: 19,
         status: 'PENDING',
+        can_decide: true,
         reason: 'Approved attendance adjustment check',
         requested_at: '2026-12-01T15:30:45.123456+05:30',
         decided_at: null,
@@ -841,13 +849,14 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     ])
 
     // Company-wide PENDING corrections returned to CEO read visibility:
-    // ONLY active direct-reporting TL corrections (201, 204) must appear in CEO queue!
+    // Backend marks decidable CEO-reporting TL corrections with can_decide: true and read-only ones with can_decide: false.
     timesheetApi.getCorrections.mockResolvedValue([
       {
         id: 901,
         employee_id: 201,
         local_date: '2026-10-15',
         status: 'PENDING',
+        can_decide: true,
         reason: 'TL missed client sync',
         entries: [
           {
@@ -863,25 +872,28 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
       },
       {
         id: 902,
-        employee_id: 105, // TL's direct report -> excluded from CEO queue!
+        employee_id: 105, // TL's direct report -> read-only for CEO
         local_date: '2026-11-20',
         status: 'PENDING',
+        can_decide: false,
         reason: 'Direct report correction',
         entries: [],
       },
       {
         id: 903,
-        employee_id: 202, // Inactive TL -> excluded!
+        employee_id: 202, // Inactive TL -> read-only for CEO
         local_date: '2026-11-21',
         status: 'PENDING',
+        can_decide: false,
         reason: 'Inactive TL correction',
         entries: [],
       },
       {
         id: 904,
-        employee_id: 203, // Reports to CEO 402 -> excluded!
+        employee_id: 203, // Reports to CEO 402 -> read-only for CEO 401
         local_date: '2026-11-22',
         status: 'PENDING',
+        can_decide: false,
         reason: 'Other CEO TL correction',
         entries: [],
       },
@@ -894,6 +906,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         employee_id: 201,
         local_date: '2026-11-20',
         status: 'PENDING',
+        can_decide: false,
         reason: 'Should stay outside CEO reconciliation decisions',
       },
     ])
@@ -913,10 +926,12 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
       expect(screen.getByText(/TL missed client sync/)).toBeDefined()
     })
 
-    // Excluded items must NOT appear in CEO queue
-    expect(screen.queryByText(/Direct report correction/)).toBeNull()
-    expect(screen.queryByText(/Inactive TL correction/)).toBeNull()
-    expect(screen.queryByText(/Other CEO TL correction/)).toBeNull()
+    // Non-decidable corrections remain visible read-only (View Only) without Approve Correction controls
+    expect(screen.getByText(/Direct report correction/)).toBeDefined()
+    expect(screen.getByText(/Inactive TL correction/)).toBeDefined()
+    expect(screen.getByText(/Other CEO TL correction/)).toBeDefined()
+    expect(screen.getAllByRole('button', { name: /Approve Correction/i }).length).toBe(1)
+    expect(screen.getAllByText('View Only').length).toBe(3)
     expect(screen.queryByText(/Pending Reconciliation Requests/i)).toBeNull()
     expect(timesheetApi.getReconciliations).not.toHaveBeenCalled()
 
@@ -927,35 +942,35 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
   })
 
   it('Phase 5 TA-1: handles inactive CEO, empty CEO queue state, reporting-manager reassignment, 403/404/409/400 errors, and duplicate-decision guards', async () => {
-    // 1. Inactive CEO qualifies for 0 items and renders empty state cleanly
+    // 1. Inactive CEO qualifies for 0 decision actions; read-only corrections carry no Approve/Reject controls
     const inactiveCEO = { id: 401, name: 'Inactive CEO', role: 'CEO', is_active: false }
     timesheetApi.getApprovalQueue.mockResolvedValue([
       { id: 99, employee_id: 201, employee_name: 'Priya Nair', status: 'SUBMITTED', segments: [] },
     ])
     timesheetApi.getCorrections.mockResolvedValue([
-      { id: 901, employee_id: 201, status: 'PENDING', reason: 'Blocked for inactive CEO', entries: [] },
+      { id: 901, employee_id: 201, status: 'PENDING', can_decide: false, reason: 'Blocked for inactive CEO', entries: [] },
     ])
 
     const { unmount } = renderTimesheet(inactiveCEO)
     fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
     await waitFor(() => {
-      expect(screen.getByText('Approvals Queue is Clear')).toBeDefined()
-      expect(screen.queryByText(/Blocked for inactive CEO/)).toBeNull()
+      expect(screen.queryByText('Priya Nair')).toBeNull()
+      expect(screen.getByText(/Blocked for inactive CEO/)).toBeDefined()
+      expect(screen.getByText('View Only')).toBeDefined()
     })
+    expect(screen.queryByRole('button', { name: /Approve Day/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Approve Correction/i })).toBeNull()
     unmount()
 
-    // 2. Active CEO with no eligible TLs receives empty queue state
+    // 2. Active CEO with no decidable items sees empty queue state when backend returns empty
     const ceoEmpty = { id: 409, name: 'CEO No TLs', role: 'CEO', is_active: true }
     getEmployees.mockResolvedValue({ results: [ceoEmpty] })
     timesheetApi.getApprovalQueue.mockResolvedValue([])
-    timesheetApi.getCorrections.mockResolvedValue([
-      { id: 905, employee_id: 201, status: 'PENDING', reason: 'Unrelated TL correction', entries: [] },
-    ])
+    timesheetApi.getCorrections.mockResolvedValue([])
     const { unmount: unmountEmpty } = renderTimesheet(ceoEmpty)
     fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
     await waitFor(() => {
       expect(screen.getByText('Approvals Queue is Clear')).toBeDefined()
-      expect(screen.queryByText(/Unrelated TL correction/)).toBeNull()
     })
     unmountEmpty()
 
@@ -983,10 +998,10 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
 
     timesheetApi.getCorrections.mockReset()
     timesheetApi.getCorrections
-      .mockResolvedValueOnce([{ id: 901, employee_id: 201, local_date: '2026-11-26', status: 'PENDING', reason: 'Reassigned TL correction', entries: [] }])
-      .mockResolvedValueOnce([{ id: 901, employee_id: 201, local_date: '2026-11-26', status: 'PENDING', reason: 'Reassigned TL correction', entries: [] }])
+      .mockResolvedValueOnce([{ id: 901, employee_id: 201, local_date: '2026-11-26', status: 'PENDING', can_decide: true, reason: 'Reassigned TL correction', entries: [] }])
+      .mockResolvedValueOnce([{ id: 901, employee_id: 201, local_date: '2026-11-26', status: 'PENDING', can_decide: true, reason: 'Reassigned TL correction', entries: [] }])
       .mockResolvedValueOnce([]) // CEO-A loses correction too after reassignment
-      .mockResolvedValue([{ id: 901, employee_id: 201, local_date: '2026-11-26', status: 'PENDING', reason: 'Reassigned TL correction', entries: [] }])
+      .mockResolvedValue([{ id: 901, employee_id: 201, local_date: '2026-11-26', status: 'PENDING', can_decide: true, reason: 'Reassigned TL correction', entries: [] }])
 
     timesheetApi.decideSubmission.mockRejectedValueOnce({
       response: { status: 403, data: { code: 'not_approver', detail: 'Reporting manager changed.' } },
@@ -1162,6 +1177,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         employee_id: 607,
         local_date: '2026-12-01',
         status: 'PENDING',
+        can_decide: true,
         reason: 'Page 7 active TL correction',
         entries: [],
       },
@@ -1170,6 +1186,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         employee_id: 606,
         local_date: '2026-12-01',
         status: 'PENDING',
+        can_decide: false,
         reason: 'Page 6 inactive TL correction',
         entries: [],
       },
@@ -1178,6 +1195,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         employee_id: 501,
         local_date: '2026-12-01',
         status: 'PENDING',
+        can_decide: false,
         reason: 'EMPLOYEE without is_active correction',
         entries: [],
       },
@@ -1204,12 +1222,14 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     ])
     expect(pagesRequested.some((p) => p.startsWith('8:'))).toBe(false)
 
-    // Inactive TL & EMPLOYEE records remain excluded from CEO queue
-    expect(screen.queryByText(/Page 6 inactive TL correction/)).toBeNull()
-    expect(screen.queryByText(/EMPLOYEE without is_active correction/)).toBeNull()
+    // Non-decidable records remain View Only without decision controls
+    expect(screen.getByText(/Page 6 inactive TL correction/)).toBeDefined()
+    expect(screen.getByText(/EMPLOYEE without is_active correction/)).toBeDefined()
+    expect(screen.getAllByRole('button', { name: /Approve Correction/i }).length).toBe(1)
+    expect(screen.getAllByText('View Only').length).toBe(2)
     unmount()
 
-    // Loop & inactive CEO guard: repeated `next` URL stops immediately without hanging, and inactive API CEO sees empty queue
+    // Loop & inactive CEO guard: repeated `next` URL stops immediately without hanging, and inactive API CEO sees empty submission queue
     getEmployees.mockReset()
     getEmployees.mockResolvedValue({
       count: 999,
@@ -1220,29 +1240,23 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         { id: 607, first_name: 'PageSeven', last_name: 'ActiveTL', role: 'TL', is_active: true, reporting_manager: 401 },
       ],
     })
-    timesheetApi.getCorrections.mockResolvedValue([
-      {
-        id: 953,
-        employee_id: 607,
-        local_date: '2026-12-01',
-        status: 'PENDING',
-        reason: 'Must not show for inactive API CEO',
-        entries: [],
-      },
+    timesheetApi.getApprovalQueue.mockResolvedValue([
+      { id: 954, employee_id: 607, employee_name: 'PageSeven ActiveTL', local_date: '2026-12-01', version: 1, status: 'SUBMITTED', segments: [] },
     ])
+    timesheetApi.getCorrections.mockResolvedValue([])
 
     renderTimesheet({ id: 401, name: 'CEO Stale Context', role: 'CEO' })
     fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
 
     await waitFor(() => {
       expect(screen.getByText('Approvals Queue is Clear')).toBeDefined()
-      expect(screen.queryByText(/Must not show for inactive API CEO/)).toBeNull()
+      expect(screen.queryByText('PageSeven ActiveTL')).toBeNull()
     })
     // Each loadApprovalQueue invocation breaks cleanly instead of looping past repeated next URL (2 loads = 4 calls, never unbounded)
     expect(getEmployees.mock.calls.length).toBeLessThanOrEqual(4)
   })
 
-  it('Phase 5 final eligibility: requires verified active CEO API record and merges partial embedded correction employee with API record', async () => {
+  it('Phase 5 final eligibility: requires verified active CEO API record for submissions and uses can_decide for corrections', async () => {
     const subItem = {
       id: 970,
       employee_id: 201,
@@ -1257,24 +1271,26 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
       {
         id: 980,
         employee_id: 201,
-        employee: { id: 201, name: 'Priya Embedded Only' }, // partial embedded object missing role/is_active/reporting_manager
+        employee: { id: 201, name: 'Priya Embedded Only' },
         local_date: '2026-12-01',
         status: 'PENDING',
+        can_decide: true,
         reason: 'Eligible TL partial embedded correction',
         entries: [],
       },
       {
         id: 981,
         employee_id: 202,
-        employee: { id: 202, name: 'Inactive Embedded', role: 'TL', is_active: true, reporting_manager: 401 }, // stale embedded is_active overridden by API record
+        employee: { id: 202, name: 'Inactive Embedded' },
         local_date: '2026-12-01',
         status: 'PENDING',
+        can_decide: false,
         reason: 'Inactive TL stale embedded correction',
         entries: [],
       },
     ]
 
-    // 1) CEO missing from employee lookup & getEmployeeById -> empty queue (never defaults to active)
+    // 1) CEO missing from employee lookup & getEmployeeById -> submissions excluded (never defaults to active)
     getEmployees.mockResolvedValue({
       results: [
         { id: 201, first_name: 'Priya', last_name: 'Nair', role: 'TL', is_active: true, reporting_manager: 401 },
@@ -1282,17 +1298,17 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     })
     getEmployeeById.mockResolvedValue(null)
     timesheetApi.getApprovalQueue.mockResolvedValue([subItem])
-    timesheetApi.getCorrections.mockResolvedValue(pendingCorrections)
+    timesheetApi.getCorrections.mockResolvedValue([])
 
     const { unmount: unmountMissingCeo } = renderTimesheet({ id: 401, name: 'CEO Missing', role: 'CEO' })
     fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
     await waitFor(() => {
       expect(screen.getByText('Approvals Queue is Clear')).toBeDefined()
-      expect(screen.queryByText(/Eligible TL partial embedded correction/)).toBeNull()
+      expect(screen.queryByText('Priya Nair')).toBeNull()
     })
     unmountMissingCeo()
 
-    // 2) CEO API record present but missing `is_active` -> treated as unverified/inactive (empty queue)
+    // 2) CEO API record present but missing `is_active` -> treated as unverified/inactive (submissions excluded)
     getEmployees.mockResolvedValue({
       results: [
         { id: 401, first_name: 'CEO', last_name: 'UndefinedActive', role: 'CEO' },
@@ -1303,11 +1319,11 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
     await waitFor(() => {
       expect(screen.getByText('Approvals Queue is Clear')).toBeDefined()
-      expect(screen.queryByText(/Eligible TL partial embedded correction/)).toBeNull()
+      expect(screen.queryByText('Priya Nair')).toBeNull()
     })
     unmountUndefinedActiveCeo()
 
-    // 3) CEO API record explicitly inactive (`is_active: false`) -> empty queue
+    // 3) CEO API record explicitly inactive (`is_active: false`) -> submissions excluded
     getEmployees.mockResolvedValue({
       results: [
         { id: 401, first_name: 'CEO', last_name: 'Inactive', role: 'CEO', is_active: false },
@@ -1322,8 +1338,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     unmountExplicitInactiveCeo()
 
     // 4) Verified active CEO API record (`is_active: true`):
-    //    - partial embedded employee on correction 980 merges with complete API record (201) -> SHOWN
-    //    - stale embedded active TL on correction 981 merges with authoritative inactive API record (202) -> EXCLUDED
+    //    - submission 970 SHOWN, correction 980 (can_decide: true) shows Approve Correction, correction 981 (can_decide: false) stays View Only
     getEmployees.mockResolvedValue({
       results: [
         { id: 401, first_name: 'CEO', last_name: 'Verified', role: 'CEO', is_active: true },
@@ -1331,17 +1346,20 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         { id: 202, first_name: 'Inactive', last_name: 'TL', role: 'TL', is_active: false, reporting_manager: 401 },
       ],
     })
+    timesheetApi.getCorrections.mockResolvedValue(pendingCorrections)
     renderTimesheet({ id: 401, name: 'CEO Verified', role: 'CEO' })
     fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
     await waitFor(() => {
       expect(screen.getByText('Priya Nair')).toBeDefined() // submission 970
-      expect(screen.getByText('Priya Embedded Only')).toBeDefined() // merged correction 980
+      expect(screen.getByText('Priya Embedded Only')).toBeDefined() // correction 980
       expect(screen.getByText(/Eligible TL partial embedded correction/)).toBeDefined()
     })
-    expect(screen.queryByText(/Inactive TL stale embedded correction/)).toBeNull()
+    expect(screen.getByText(/Inactive TL stale embedded correction/)).toBeDefined()
+    expect(screen.getAllByRole('button', { name: /Approve Correction/i }).length).toBe(1)
+    expect(screen.getByText('View Only')).toBeDefined()
   })
 
-  it('Phase 5 CEO identity check: rejects mismatched getEmployeeById fallback CEO record and keeps queue empty', async () => {
+  it('Phase 5 CEO identity check: rejects mismatched getEmployeeById fallback CEO record for submissions and gates corrections via can_decide', async () => {
     getEmployees.mockResolvedValue({
       results: [
         { id: 201, first_name: 'Priya', last_name: 'Nair', role: 'TL', is_active: true, reporting_manager: 402 },
@@ -1360,7 +1378,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
       {
         id: 990,
         employee_id: 205,
-        employee_name: 'Arun Rao',
+        employee_name: 'Arun Rao Submission',
         local_date: '2026-12-01',
         version: 1,
         status: 'SUBMITTED',
@@ -1374,6 +1392,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         employee_id: 201,
         local_date: '2026-12-01',
         status: 'PENDING',
+        can_decide: false,
         reason: 'TL reporting to CEO 402 correction',
         entries: [],
       },
@@ -1382,6 +1401,7 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
         employee_id: 205,
         local_date: '2026-12-01',
         status: 'PENDING',
+        can_decide: false,
         reason: 'TL reporting to CEO 401 correction',
         entries: [],
       },
@@ -1392,11 +1412,11 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
 
     await waitFor(() => {
       expect(getEmployeeById).toHaveBeenCalledWith(401)
-      expect(screen.getByText('Approvals Queue is Clear')).toBeDefined()
+      expect(screen.queryByText('Arun Rao Submission')).toBeNull()
+      expect(screen.getAllByText('View Only').length).toBe(2)
     })
-    expect(screen.queryByText('Arun Rao')).toBeNull()
-    expect(screen.queryByText(/TL reporting to CEO 402 correction/)).toBeNull()
-    expect(screen.queryByText(/TL reporting to CEO 401 correction/)).toBeNull()
+    expect(screen.queryByRole('button', { name: /Approve Day/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Approve Correction/i })).toBeNull()
   })
 
   it('renders break_entries in TLApprovalsQueue and displays prior submission history on Day View (P1-A, TS-D-49)', async () => {
@@ -1536,5 +1556,957 @@ describe('Timesheet Phase 3: Daily Submission & TL Approval Queue', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true')
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('F1: distinguishes empty submission response vs API failure, fails closed when submission or correction status fails, and recovers on Retry', async () => {
+    // 1. Successful empty response keeps editing and submission unlocked
+    timesheetApi.getOwnSubmissions.mockResolvedValueOnce([])
+    const { unmount } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+
+    const unlockedSubmit = await screen.findByRole('button', { name: /Submit Day's Timesheet/i })
+    await waitFor(() => expect(unlockedSubmit.disabled).toBe(false))
+    expect(screen.queryByTestId('day-status-error-banner')).toBeNull()
+    expect(screen.getByTitle('Edit work session')).toBeDefined()
+    expect(screen.getByTitle('Delete work session')).toBeDefined()
+    unmount()
+
+    // 2. Submission fetch failure shows fail-closed error, disables form/timeline edits & submit, and recovers to SUBMITTED on Retry
+    timesheetApi.getOwnSubmissions
+      .mockRejectedValueOnce({ response: { status: 503, data: { detail: 'Submission service unavailable' } } })
+      .mockResolvedValueOnce([
+        { id: 77, employee_id: 101, local_date: '2026-11-26', version: 1, status: 'SUBMITTED', rejection_reason: '' },
+      ])
+
+    const { unmount: unmountFailSubmitted } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+
+    const errBanner = await screen.findByTestId('day-status-error-banner')
+    expect(errBanner.textContent).toContain('Submission Status Unavailable')
+    expect(errBanner.textContent).toContain('Submission service unavailable')
+    expect(screen.queryByText(/Timesheet Submitted/i)).toBeNull()
+
+    // All editing and submission actions are disabled while submission status is unknown
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByLabelText(/End Time/i).disabled).toBe(true)
+    expect(screen.queryByTitle('Edit work session')).toBeNull()
+    expect(screen.queryByTitle('Delete work session')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Submit Day's Timesheet/i }))
+    expect(timesheetApi.submitDay).not.toHaveBeenCalled()
+
+    // Successful Retry loads SUBMITTED status cleanly and removes error banner
+    fireEvent.click(within(errBanner).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('day-status-error-banner')).toBeNull()
+      expect(screen.getByText(/Timesheet Submitted \(v1\) — Pending TL Review/i)).toBeDefined()
+    })
+    unmountFailSubmitted()
+
+    // 3. Submission failure retrying into empty [] unlocks editing and submission; correction failure locks Request Correction until Retry
+    timesheetApi.getOwnSubmissions
+      .mockRejectedValueOnce(new Error('Network timeout'))
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 88, employee_id: 101, local_date: '2026-11-26', version: 1, status: 'APPROVED' }])
+    timesheetApi.getCorrections
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('Corrections timeout'))
+      .mockResolvedValueOnce([])
+
+    const { unmount: unmountRetryEmpty } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+
+    const retryBanner = await screen.findByTestId('day-status-error-banner')
+    expect(retryBanner).toBeDefined()
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+    expect(screen.queryByTitle('Edit work session')).toBeNull()
+
+    fireEvent.click(within(retryBanner).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('day-status-error-banner')).toBeNull()
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
+      expect(screen.getByTitle('Edit work session')).toBeDefined()
+      expect(screen.getByTitle('Delete work session')).toBeDefined()
+    })
+    unmountRetryEmpty()
+
+    renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    const corrErrBanner = await screen.findByTestId('day-status-error-banner')
+    expect(corrErrBanner.textContent).toContain('Correction Status Unavailable')
+    expect(screen.getByRole('button', { name: 'Request Correction' }).disabled).toBe(true)
+  })
+
+  it('F1: blocks previous-date state while switching dates, ignores stale overlapping responses, preserves success on failed post-submit refresh, and handles malformed payloads', async () => {
+    // Helper deferred promise
+    const createDeferred = () => {
+      let resolve
+      let reject
+      const promise = new Promise((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    // 1. Date-switch race + overlapping stale responses
+    const nov25SubsDeferred = createDeferred()
+    timesheetApi.getDayView.mockImplementation((dateStr) =>
+      Promise.resolve({ ...sampleDayWithSessions, date: dateStr })
+    )
+    timesheetApi.getOwnSubmissions.mockImplementation((dateStr) => {
+      if (dateStr === '2026-11-25') {
+        return nov25SubsDeferred.promise
+      }
+      if (timesheetApi.getOwnSubmissions.mock.calls.filter(([d]) => d === '2026-11-26').length <= 1) {
+        return Promise.resolve([])
+      }
+      return Promise.resolve([
+        { id: 120, employee_id: 101, local_date: '2026-11-26', version: 1, status: 'SUBMITTED', rejection_reason: '' },
+      ])
+    })
+
+    const { unmount: unmountRace } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    const submitBtnDay1 = await screen.findByRole('button', { name: /Submit Day's Timesheet/i })
+    await waitFor(() => expect(submitBtnDay1.disabled).toBe(false))
+    expect(screen.getByTitle('Edit work session')).toBeDefined()
+
+    // Switch from 2026-11-26 -> 2026-11-25 while 2026-11-25 getOwnSubmissions stays pending
+    fireEvent.click(screen.getByRole('button', { name: /Prev/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/Loading day and submission status for 2026-11-25/i)).toBeDefined()
+    })
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+    expect(screen.queryByTitle('Edit work session')).toBeNull()
+
+    // Switch back to 2026-11-26 before 2026-11-25 finishes -> 2026-11-26 resolves SUBMITTED
+    fireEvent.click(screen.getByRole('button', { name: /Next/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/Timesheet Submitted \(v1\) — Pending TL Review/i)).toBeDefined()
+    })
+
+    // Now older 2026-11-25 request rejects -> must NOT overwrite 2026-11-26 state or raise stale error banner
+    nov25SubsDeferred.reject(new Error('Stale 2026-11-25 timeout'))
+    await waitFor(() => {
+      expect(screen.getByText(/Timesheet Submitted \(v1\) — Pending TL Review/i)).toBeDefined()
+      expect(screen.queryByTestId('day-status-error-banner')).toBeNull()
+    })
+    unmountRace()
+
+    // 2. Successful submission followed by failed post-submit getDayView & getOwnSubmissions refresh
+    timesheetApi.getDayView
+      .mockResolvedValueOnce(sampleDayWithSessions)
+      .mockRejectedValueOnce(new Error('Refresh day view failed'))
+    timesheetApi.getOwnSubmissions
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('Refresh submissions failed'))
+    timesheetApi.submitDay.mockResolvedValueOnce({
+      id: 91,
+      employee_id: 101,
+      local_date: '2026-11-26',
+      version: 1,
+      status: 'SUBMITTED',
+      rejection_reason: '',
+    })
+
+    const { unmount: unmountPostSubmit } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    const postBtn = await screen.findByRole('button', { name: /Submit Day's Timesheet/i })
+    await waitFor(() => expect(postBtn.disabled).toBe(false))
+    fireEvent.click(postBtn)
+
+    await waitFor(() => {
+      expect(screen.getByText(/Timesheet submitted successfully for reporting TL review\./i)).toBeDefined()
+      expect(screen.getByText(/Timesheet Submitted \(v1\) — Pending TL Review/i)).toBeDefined()
+    })
+    expect(screen.queryByText(/Failed to submit timesheet\./i)).toBeNull()
+    expect(screen.queryByTestId('day-status-error-banner')).toBeNull()
+    unmountPostSubmit()
+
+    // 3. Malformed getOwnSubmissions response fails closed, blocks direct form submission, and clears stale formError on Retry
+    timesheetApi.getDayView.mockResolvedValue(sampleDayWithSessions)
+    timesheetApi.getOwnSubmissions
+      .mockResolvedValueOnce({ unexpected: true })
+      .mockResolvedValueOnce([])
+
+    renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+
+    const malformedBanner = await screen.findByTestId('day-status-error-banner')
+    expect(malformedBanner.textContent).toContain('invalid server response')
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+
+    const sessionForm = screen.getByRole('button', { name: /Save Entry/i }).closest('form')
+    fireEvent.submit(sessionForm)
+    await waitFor(() => {
+      expect(screen.getByText(/Day or submission status could not be verified/i)).toBeDefined()
+    })
+    expect(timesheetApi.createSession).not.toHaveBeenCalled()
+
+    fireEvent.click(within(malformedBanner).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('day-status-error-banner')).toBeNull()
+      expect(screen.queryByText(/Day or submission status could not be verified/i)).toBeNull()
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
+    })
+  })
+
+  it('F1: hides previous-date Day View data, banners, histories, and budget warnings immediately on date change before fetch resolves, and ignores stale successful responses', async () => {
+    const createDeferred = () => {
+      let resolve
+      let reject
+      const promise = new Promise((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const nov25DayDeferred = createDeferred()
+    const nov25SubsDeferred = createDeferred()
+    const nov25CorrsDeferred = createDeferred()
+    let nov26CallCount = 0
+
+    timesheetApi.getDayView.mockImplementation((dateStr) => {
+      if (dateStr === '2026-11-25') {
+        return nov25DayDeferred.promise
+      }
+      nov26CallCount += 1
+      if (nov26CallCount === 1) {
+        return Promise.resolve({
+          date: '2026-11-26',
+          total_minutes: 120,
+          budget: {
+            budget_status: 'over_budget',
+            budget_minutes: 60,
+            logged_minutes: 120,
+            warnings: ['over_budget'],
+          },
+          segments: [
+            {
+              id: 'sess-prev',
+              session_id: 'sess-prev',
+              category: 'PROJECT',
+              project_id: 1,
+              project_name: 'Core System',
+              task_id: 501,
+              task_name: 'Pre-Switch Task',
+              start_at: '2026-11-26T09:00:00+05:30',
+              end_at: '2026-11-26T11:00:00+05:30',
+              duration_minutes: 120,
+            },
+          ],
+        })
+      }
+      return Promise.resolve({
+        date: '2026-11-26',
+        total_minutes: 60,
+        budget: null,
+        segments: [
+          {
+            id: 'sess-fresh',
+            session_id: 'sess-fresh',
+            category: 'PROJECT',
+            project_id: 1,
+            project_name: 'Core System',
+            task_id: 501,
+            task_name: 'Fresh Nov 26 Task',
+            start_at: '2026-11-26T10:00:00+05:30',
+            end_at: '2026-11-26T11:00:00+05:30',
+            duration_minutes: 60,
+          },
+        ],
+      })
+    })
+
+    timesheetApi.getOwnSubmissions.mockImplementation((dateStr) => {
+      if (dateStr === '2026-11-25') {
+        return nov25SubsDeferred.promise
+      }
+      if (timesheetApi.getOwnSubmissions.mock.calls.filter(([d]) => d === '2026-11-26').length <= 1) {
+        return Promise.resolve([
+          { id: 401, employee_id: 101, local_date: '2026-11-26', version: 1, status: 'REJECTED', rejection_reason: 'Old issue' },
+          { id: 402, employee_id: 101, local_date: '2026-11-26', version: 2, status: 'SUBMITTED', rejection_reason: '' },
+        ])
+      }
+      return Promise.resolve([])
+    })
+
+    timesheetApi.getCorrections.mockImplementation(({ local_date } = {}) => {
+      if (local_date === '2026-11-25') {
+        return nov25CorrsDeferred.promise
+      }
+      return Promise.resolve([
+        { id: 801, employee_id: 101, local_date: '2026-11-26', status: 'WITHDRAWN', reason: 'Old withdrawn corr' },
+        { id: 802, employee_id: 101, local_date: '2026-11-26', status: 'REJECTED', rejection_reason: 'Old corr note' },
+      ])
+    })
+
+    renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('timeline-card-sess-prev')).toBeDefined()
+      expect(screen.getByText(/Informational Notice: Over Budget/i)).toBeDefined()
+      expect(screen.getByText(/Timesheet Submitted \(v2\) — Pending TL Review/i)).toBeDefined()
+      expect(screen.getByText(/Submission History for 2026-11-26 \(2\)/i)).toBeDefined()
+      expect(screen.getByText(/Correction History for 2026-11-26 \(2\)/i)).toBeDefined()
+    })
+
+    // Switch to 2026-11-25 while 2026-11-25 requests remain pending -> previous-date data/banners must vanish immediately
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+
+    expect(screen.queryByTestId('timeline-card-sess-prev')).toBeNull()
+    expect(screen.queryByText(/Informational Notice: Over Budget/i)).toBeNull()
+    expect(screen.queryByText(/Timesheet Submitted/i)).toBeNull()
+    expect(screen.queryByText(/Day Locked/i)).toBeNull()
+    expect(screen.queryByText(/Submission History/i)).toBeNull()
+    expect(screen.queryByText(/Correction History/i)).toBeNull()
+    expect(screen.getByText(/Loading day and submission status for 2026-11-25/i)).toBeDefined()
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+
+    // Switch back to 2026-11-26 which resolves with fresh data while 2026-11-25 is still pending
+    fireEvent.click(screen.getByRole('button', { name: /Next →/i }))
+    await waitFor(() => {
+      expect(screen.getByTestId('timeline-card-sess-fresh')).toBeDefined()
+      expect(screen.getByText('Fresh Nov 26 Task')).toBeDefined()
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
+    })
+
+    // Older 2026-11-25 request resolves with valid SUCCESS data -> must NOT overwrite 2026-11-26
+    nov25DayDeferred.resolve({
+      date: '2026-11-25',
+      total_minutes: 180,
+      budget: null,
+      segments: [
+        {
+          id: 'sess-stale-nov25',
+          session_id: 'sess-stale-nov25',
+          category: 'PROJECT',
+          project_name: 'Core System',
+          task_name: 'Stale Nov 25 Task',
+          start_at: '2026-11-25T09:00:00+05:30',
+          end_at: '2026-11-25T12:00:00+05:30',
+          duration_minutes: 180,
+        },
+      ],
+    })
+    nov25SubsDeferred.resolve([
+      { id: 499, employee_id: 101, local_date: '2026-11-25', version: 1, status: 'APPROVED' },
+    ])
+    nov25CorrsDeferred.resolve([])
+
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByTestId('timeline-card-sess-fresh')).toBeDefined()
+    expect(screen.getByText('Fresh Nov 26 Task')).toBeDefined()
+    expect(screen.queryByTestId('timeline-card-sess-stale-nov25')).toBeNull()
+    expect(screen.queryByText('Stale Nov 25 Task')).toBeNull()
+    expect(screen.queryByText(/Timesheet Approved/i)).toBeNull()
+  })
+
+  it('F1: prevents duplicate withdrawal calls, rejects blocked correction actions & modal opening, and rejects mismatched-date handleCorrectionSuccess', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    // 1. Duplicate withdrawal click while pending fires withdrawCorrection only once
+    let resolveWithdraw
+    timesheetApi.withdrawCorrection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveWithdraw = resolve
+        })
+    )
+    timesheetApi.getOwnSubmissions.mockResolvedValue([
+      { id: 901, employee_id: 101, local_date: '2026-11-26', version: 1, status: 'APPROVED' },
+    ])
+    timesheetApi.getCorrections
+      .mockResolvedValueOnce([
+        { id: 700, employee_id: 101, local_date: '2026-11-26', status: 'PENDING', reason: 'Fix break' },
+      ])
+      .mockResolvedValueOnce([])
+
+    const { unmount: unmountDup } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    const withdrawBtn = await screen.findByRole('button', { name: /Withdraw Correction/i })
+    fireEvent.click(withdrawBtn)
+    fireEvent.click(withdrawBtn)
+
+    await waitFor(() => expect(timesheetApi.withdrawCorrection).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: /Withdrawing\.\.\./i }).disabled).toBe(true)
+
+    resolveWithdraw({ id: 700, status: 'WITHDRAWN' })
+    await waitFor(() => {
+      expect(screen.getByText(/Correction request withdrawn successfully\./i)).toBeDefined()
+    })
+    unmountDup()
+
+    // 2. Blocked withdrawal & blocked correction modal opening when dayError / correctionsStatusError exist
+    timesheetApi.withdrawCorrection.mockClear()
+    timesheetApi.getDayView.mockRejectedValueOnce(new Error('Day status failed'))
+    timesheetApi.getCorrections.mockResolvedValueOnce([
+      { id: 701, employee_id: 101, local_date: '2026-11-26', status: 'PENDING', reason: 'Blocked withdraw' },
+    ])
+    const { unmount: unmountBlockedWithdraw } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    const blockedWithdrawBtn = await screen.findByRole('button', { name: /Withdraw Correction/i })
+    expect(blockedWithdrawBtn.disabled).toBe(true)
+    fireEvent.click(blockedWithdrawBtn)
+    expect(timesheetApi.withdrawCorrection).not.toHaveBeenCalled()
+    unmountBlockedWithdraw()
+
+    timesheetApi.getDayView.mockResolvedValue(sampleDayWithSessions)
+    timesheetApi.getCorrections.mockRejectedValueOnce(new Error('Corrections unavailable'))
+    const { unmount: unmountBlockedModal } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    const blockedReqBtn = await screen.findByRole('button', { name: 'Request Correction' })
+    expect(blockedReqBtn.disabled).toBe(true)
+    fireEvent.click(blockedReqBtn)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    unmountBlockedModal()
+
+    // 3. Mismatched-date handleCorrectionSuccess rejection when selectedDate changes before createCorrection settles
+    let resolveCreateCorr
+    timesheetApi.createCorrection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreateCorr = resolve
+        })
+    )
+    timesheetApi.getCorrections.mockResolvedValue([])
+    timesheetApi.getOwnSubmissions.mockImplementation((dateStr) => {
+      if (dateStr === '2026-11-26') {
+        return Promise.resolve([
+          { id: 902, employee_id: 101, local_date: '2026-11-26', version: 1, status: 'APPROVED' },
+        ])
+      }
+      return Promise.resolve([])
+    })
+
+    renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Request Correction' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByTitle('Remove from correction'))
+    fireEvent.change(
+      within(dialog).getByPlaceholderText(/Explain why this approved timesheet needs correction/i),
+      { target: { value: 'Mismatch test' } }
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: /Submit Correction Request/i }))
+    await waitFor(() => expect(timesheetApi.createCorrection).toHaveBeenCalledTimes(1))
+
+    // Switch to 2026-11-25 while createCorrection is still in flight
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.getByText(/November 25, 2026/i)).toBeDefined()
+    })
+
+    resolveCreateCorr({ id: 888, status: 'PENDING' })
+    await waitFor(() => {
+      expect(screen.getByText(/Correction status or selected date changed before completion/i)).toBeDefined()
+    })
+    expect(screen.queryByText(/Post-approval correction submitted successfully/i)).toBeNull()
+
+    confirmSpy.mockRestore()
+  })
+
+  it('F1: keeps controls disabled on A -> B (pending) -> A (pending) until returned date status resolves', async () => {
+    const createDeferred = () => {
+      let resolve
+      let reject
+      const promise = new Promise((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const nov25DayDeferred = createDeferred()
+    const nov25SubsDeferred = createDeferred()
+    const nov26ReturnDayDeferred = createDeferred()
+    const nov26ReturnSubsDeferred = createDeferred()
+    let nov26DayCalls = 0
+    let nov26SubCalls = 0
+
+    timesheetApi.getDayView.mockImplementation((dateStr) => {
+      if (dateStr === '2026-11-25') {
+        return nov25DayDeferred.promise
+      }
+      nov26DayCalls += 1
+      if (nov26DayCalls === 1) {
+        return Promise.resolve(sampleDayWithSessions)
+      }
+      return nov26ReturnDayDeferred.promise
+    })
+
+    timesheetApi.getOwnSubmissions.mockImplementation((dateStr) => {
+      if (dateStr === '2026-11-25') {
+        return nov25SubsDeferred.promise
+      }
+      nov26SubCalls += 1
+      if (nov26SubCalls === 1) {
+        return Promise.resolve([])
+      }
+      return nov26ReturnSubsDeferred.promise
+    })
+
+    renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+
+    // Initial A (2026-11-26) loads unlocked
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
+      expect(screen.getByTitle('Edit work session')).toBeDefined()
+    })
+
+    // Switch A -> B (2026-11-25), keeping B pending
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/Loading day and submission status for 2026-11-25/i)).toBeDefined()
+    })
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+
+    // Switch B -> A before B resolves, while A's fresh fetch is ALSO pending
+    fireEvent.click(screen.getByRole('button', { name: /Next →/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/Loading day and submission status for 2026-11-26/i)).toBeDefined()
+    })
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByLabelText(/End Time/i).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+    expect(screen.queryByTitle('Edit work session')).toBeNull()
+    expect(screen.queryByTitle('Delete work session')).toBeNull()
+
+    // Even if stale B settles while A-return is still pending, A controls MUST stay disabled
+    nov25DayDeferred.resolve({ ...sampleDayWithSessions, date: '2026-11-25' })
+    nov25SubsDeferred.resolve([{ id: 555, employee_id: 101, local_date: '2026-11-25', version: 1, status: 'APPROVED' }])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+    expect(screen.queryByText(/Timesheet Approved/i)).toBeNull()
+
+    // Once A-return resolves as SUBMITTED, A locks cleanly without ever having been exposed editable
+    nov26ReturnDayDeferred.resolve(sampleDayWithSessions)
+    nov26ReturnSubsDeferred.resolve([
+      { id: 556, employee_id: 101, local_date: '2026-11-26', version: 1, status: 'SUBMITTED', rejection_reason: '' },
+    ])
+    await waitFor(() => {
+      expect(screen.getByText(/Timesheet Submitted \(v1\) — Pending TL Review/i)).toBeDefined()
+      expect(screen.getByText(/Day Locked \(SUBMITTED\)/i)).toBeDefined()
+    })
+  })
+
+  it('F1: suppresses withdrawal success and error feedback when selectedDate changes before withdrawal settles', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    // 1. Resolve after switching dates -> no success banner and no wrong-date refresh
+    let resolveWithdraw
+    timesheetApi.withdrawCorrection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveWithdraw = resolve
+        })
+    )
+    timesheetApi.getOwnSubmissions.mockImplementation((dateStr) => {
+      if (dateStr === '2026-11-26') {
+        return Promise.resolve([{ id: 910, employee_id: 101, local_date: '2026-11-26', version: 1, status: 'APPROVED' }])
+      }
+      return Promise.resolve([])
+    })
+    timesheetApi.getCorrections.mockImplementation(({ local_date } = {}) => {
+      if (local_date === '2026-11-26') {
+        return Promise.resolve([
+          { id: 710, employee_id: 101, local_date: '2026-11-26', status: 'PENDING', reason: 'Switch during withdraw' },
+        ])
+      }
+      return Promise.resolve([])
+    })
+
+    const { unmount } = renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    fireEvent.click(await screen.findByRole('button', { name: /Withdraw Correction/i }))
+    await waitFor(() => expect(timesheetApi.withdrawCorrection).toHaveBeenCalledWith(710))
+
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => expect(screen.getByText(/November 25, 2026/i)).toBeDefined())
+    const nov26CallsBeforeResolve = timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-26').length
+
+    resolveWithdraw({ id: 710, status: 'WITHDRAWN' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByText(/Correction request withdrawn successfully\./i)).toBeNull()
+    expect(timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-26').length).toBe(nov26CallsBeforeResolve)
+    unmount()
+
+    // 2. Reject after switching dates -> no error banner leaks onto new date
+    let rejectWithdraw
+    timesheetApi.withdrawCorrection.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectWithdraw = reject
+        })
+    )
+    renderTimesheet({ id: 101, name: 'Dev Rohan', role: 'EMPLOYEE' })
+    fireEvent.click(await screen.findByRole('button', { name: /Withdraw Correction/i }))
+    await waitFor(() => expect(timesheetApi.withdrawCorrection).toHaveBeenCalledWith(710))
+
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => expect(screen.getByText(/November 25, 2026/i)).toBeDefined())
+
+    rejectWithdraw(new Error('Late withdraw error'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.queryByText(/Late withdraw error/i)).toBeNull()
+    expect(screen.queryByText(/Failed to withdraw correction request\./i)).toBeNull()
+
+    confirmSpy.mockRestore()
+  })
+
+  it('F2: gates correction and reconciliation Approve/Reject buttons strictly on PENDING + can_decide === true while preserving View Only visibility', async () => {
+    timesheetApi.getApprovalQueue.mockResolvedValue([
+      {
+        id: 501,
+        employee_id: 101,
+        employee_name: 'Ordinary Sub Emp',
+        local_date: '2026-11-26',
+        version: 1,
+        status: 'SUBMITTED',
+        total_minutes: 60,
+        segments: [],
+      },
+    ])
+    timesheetApi.getCorrections.mockResolvedValue([
+      {
+        id: 601,
+        employee_id: 101,
+        employee_name: 'Corr Allowed',
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        can_decide: true,
+        reason: 'Corr pending decidable',
+        entries: [],
+      },
+      {
+        id: 602,
+        employee_id: 102,
+        employee_name: 'Corr Forbidden False',
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        can_decide: false,
+        reason: 'Corr pending can_decide false',
+        entries: [],
+      },
+      {
+        id: 603,
+        employee_id: 103,
+        employee_name: 'Corr Forbidden Null',
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        can_decide: null,
+        reason: 'Corr pending can_decide null',
+        entries: [],
+      },
+      {
+        id: 604,
+        employee_id: 104,
+        employee_name: 'Corr Missing Flag',
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        reason: 'Corr pending missing can_decide',
+        entries: [],
+      },
+      {
+        id: 605,
+        employee_id: 105,
+        employee_name: 'Corr NonPending Approved',
+        local_date: '2026-11-26',
+        status: 'APPROVED',
+        can_decide: true,
+        reason: 'Corr approved even with can_decide true',
+        entries: [],
+      },
+    ])
+    timesheetApi.getReconciliations.mockResolvedValue([
+      {
+        id: 701,
+        employee_id: 101,
+        employee_name: 'Rec Allowed',
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        can_decide: true,
+        reason: 'Rec pending decidable',
+      },
+      {
+        id: 702,
+        employee_id: 102,
+        employee_name: 'Rec Forbidden False',
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        can_decide: false,
+        reason: 'Rec pending can_decide false',
+      },
+      {
+        id: 703,
+        employee_id: 103,
+        employee_name: 'Rec Forbidden Null',
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        can_decide: null,
+        reason: 'Rec pending can_decide null',
+      },
+      {
+        id: 704,
+        employee_id: 104,
+        employee_name: 'Rec Missing Flag',
+        local_date: '2026-11-26',
+        status: 'PENDING',
+        reason: 'Rec pending missing can_decide',
+      },
+      {
+        id: 705,
+        employee_id: 105,
+        employee_name: 'Rec NonPending Approved',
+        local_date: '2026-11-26',
+        status: 'APPROVED',
+        can_decide: true,
+        reason: 'Rec approved even with can_decide true',
+      },
+    ])
+
+    renderTimesheet(mockTL)
+    fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Ordinary Sub Emp')).toBeDefined()
+      expect(screen.getByText('Corr Allowed')).toBeDefined()
+      expect(screen.getByText('Corr Forbidden False')).toBeDefined()
+      expect(screen.getByText('Corr Forbidden Null')).toBeDefined()
+      expect(screen.getByText('Corr Missing Flag')).toBeDefined()
+      expect(screen.getByText('Corr NonPending Approved')).toBeDefined()
+      expect(screen.getByText('Rec Allowed')).toBeDefined()
+      expect(screen.getByText('Rec Forbidden False')).toBeDefined()
+      expect(screen.getByText('Rec Forbidden Null')).toBeDefined()
+      expect(screen.getByText('Rec Missing Flag')).toBeDefined()
+      expect(screen.getByText('Rec NonPending Approved')).toBeDefined()
+    })
+
+    // Ordinary submission keeps Approve Day; only 601 gets Approve Correction; only 701 gets Approve Reconciliation
+    expect(screen.getAllByRole('button', { name: /Approve Day/i }).length).toBe(1)
+    expect(screen.getAllByRole('button', { name: /Approve Correction/i }).length).toBe(1)
+    expect(screen.getAllByRole('button', { name: /Approve Reconciliation/i }).length).toBe(1)
+    expect(screen.getAllByRole('button', { name: /^Reject$/i }).length).toBe(3)
+    expect(screen.getAllByText('View Only').length).toBe(8)
+  })
+
+  it('F2: non-TL employee with read-only pending reconciliation (can_decide: false) does not infer decision permission, while can_decide: true enables decision actions', async () => {
+    // 1. Another employee's PENDING reconciliation with can_decide: false -> NO Approvals Queue inferred
+    timesheetApi.getApprovalQueue.mockResolvedValue([])
+    timesheetApi.getReconciliations.mockResolvedValueOnce([
+      {
+        id: 811,
+        employee_id: 999,
+        employee_name: 'Other Employee',
+        local_date: '2026-12-01',
+        status: 'PENDING',
+        can_decide: false,
+        reason: 'Read-only pending reconciliation',
+      },
+    ])
+
+    const { unmount } = renderTimesheet(mockEmployee)
+    await waitFor(() => {
+      expect(timesheetApi.getReconciliations).toHaveBeenCalledTimes(1)
+    })
+    expect(screen.queryByRole('button', { name: /Approvals Queue/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Approve Reconciliation/i })).toBeNull()
+    unmount()
+
+    // 2. Non-TL designee with can_decide: true (and a second read-only can_decide: false row) -> Approvals Queue shows actionable + View Only
+    timesheetApi.getReconciliations.mockResolvedValue([
+      {
+        id: 812,
+        employee_id: 998,
+        employee_name: 'Designee Subject One',
+        local_date: '2026-12-01',
+        status: 'PENDING',
+        can_decide: true,
+        reason: 'Actionable designee reconciliation',
+      },
+      {
+        id: 813,
+        employee_id: 999,
+        employee_name: 'Designee Subject Two',
+        local_date: '2026-12-01',
+        status: 'PENDING',
+        can_decide: false,
+        reason: 'Read-only designee reconciliation',
+      },
+    ])
+    timesheetApi.decideReconciliation.mockResolvedValue({ id: 812, status: 'APPROVED' })
+
+    renderTimesheet(mockEmployee)
+    fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Designee Subject One')).toBeDefined()
+      expect(screen.getByText('Designee Subject Two')).toBeDefined()
+    })
+    expect(screen.getAllByRole('button', { name: /Approve Reconciliation/i }).length).toBe(1)
+    expect(screen.getAllByRole('button', { name: /^Reject$/i }).length).toBe(1)
+    expect(screen.getAllByText('View Only').length).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve Reconciliation/i }))
+    await waitFor(() => {
+      expect(timesheetApi.decideReconciliation).toHaveBeenCalledWith(812, { action: 'APPROVE', reason: '' })
+    })
+  })
+
+  it('F2: correction and reconciliation Approve/Reject handlers independently reject unauthorized items before calling APIs', async () => {
+    const isDecidingRef = { current: false }
+    const setIsDecidingSubmission = vi.fn()
+    const setDecisionError = vi.fn()
+    const loadApprovalQueue = vi.fn().mockResolvedValue()
+    const unauthorizedItems = [
+      { id: 1, isCorrection: true, backendStatus: 'PENDING', status: 'CORRECTION_PENDING', can_decide: false },
+      { id: 2, isCorrection: true, backendStatus: 'PENDING', status: 'CORRECTION_PENDING', can_decide: null },
+      { id: 3, isCorrection: true, backendStatus: 'PENDING', status: 'CORRECTION_PENDING' },
+      { id: 4, isCorrection: true, backendStatus: 'APPROVED', status: 'APPROVED', can_decide: true },
+    ]
+    const unauthorizedRecs = [
+      { id: 11, status: 'PENDING', can_decide: false },
+      { id: 12, status: 'PENDING', can_decide: null },
+      { id: 13, status: 'PENDING' },
+      { id: 14, status: 'APPROVED', can_decide: true },
+    ]
+
+    const handlers = createReviewDecisionHandlers({
+      timesheetApiClient: timesheetApi,
+      getIsDeciding: () => isDecidingRef.current,
+      setIsDeciding: (value) => {
+        isDecidingRef.current = value
+      },
+      setIsDecidingSubmission,
+      setDecisionError,
+      loadApprovalQueue,
+      getApprovalQueueItems: () => unauthorizedItems,
+      getPendingReconciliations: () => unauthorizedRecs,
+      getIsMounted: () => true,
+    })
+
+    for (const corr of unauthorizedItems) {
+      await handlers.handleApproveSubmission(corr.id, corr)
+      const rejectRes = await handlers.handleRejectSubmission(corr.id, 'Not allowed', corr)
+      expect(rejectRes).toBe(false)
+    }
+    for (const rec of unauthorizedRecs) {
+      await handlers.handleApproveReconciliation(rec.id, rec)
+      const rejectRes = await handlers.handleRejectReconciliation(rec.id, 'Not allowed', rec)
+      expect(rejectRes).toBe(false)
+    }
+    // Missing reconciliation record also fails closed
+    await handlers.handleApproveReconciliation(999, null)
+    expect(await handlers.handleRejectReconciliation(999, 'Missing', null)).toBe(false)
+
+    expect(timesheetApi.decideCorrection).not.toHaveBeenCalled()
+    expect(timesheetApi.decideReconciliation).not.toHaveBeenCalled()
+    expect(loadApprovalQueue).not.toHaveBeenCalled()
+    expect(setDecisionError).toHaveBeenCalledTimes(18)
+  })
+
+  it('F2: handles HTTP 403 not_approver and HTTP 409 reviewer_unavailable on correction and reconciliation decisions with queue refresh and error banner', async () => {
+    let keepCorrection = true
+    let keepReconciliation = true
+
+    timesheetApi.getApprovalQueue.mockResolvedValue([])
+    timesheetApi.getCorrections.mockImplementation(async ({ local_date } = {}) => {
+      if (local_date || !keepCorrection) return []
+      return [
+        {
+          id: 920,
+          employee_id: 101,
+          employee_name: 'Dev Rohan',
+          local_date: '2026-11-26',
+          status: 'PENDING',
+          can_decide: true,
+          reason: 'Corr error check',
+          entries: [],
+        },
+      ]
+    })
+
+    timesheetApi.decideCorrection
+      .mockRejectedValueOnce({
+        response: { status: 403, data: { code: 'not_approver', detail: 'Not authorized' } },
+      })
+      .mockImplementationOnce(async () => {
+        keepCorrection = false
+        throw {
+          response: { status: 409, data: { code: 'reviewer_unavailable', detail: 'No reporting manager' } },
+        }
+      })
+
+    timesheetApi.getReconciliations.mockImplementation(async () => {
+      if (!keepReconciliation) return []
+      return [
+        {
+          id: 930,
+          employee_id: 101,
+          employee_name: 'Dev Rohan',
+          local_date: '2026-11-26',
+          status: 'PENDING',
+          can_decide: true,
+          reason: 'Rec error check',
+        },
+      ]
+    })
+
+    timesheetApi.decideReconciliation
+      .mockRejectedValueOnce({
+        response: { status: 403, data: { code: 'not_approver', detail: 'Not authorized' } },
+      })
+      .mockImplementationOnce(async () => {
+        keepReconciliation = false
+        throw {
+          response: { status: 409, data: { code: 'reviewer_unavailable', detail: 'No eligible designee' } },
+        }
+      })
+
+    renderTimesheet(mockTL)
+    fireEvent.click(await screen.findByRole('button', { name: /Approvals Queue/i }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Approve Correction/i })).toBeDefined()
+      expect(screen.getByRole('button', { name: /Approve Reconciliation/i })).toBeDefined()
+    })
+
+    // 1. Correction 403 not_approver on Approve
+    const corrCountBeforeApprove = timesheetApi.getCorrections.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: /Approve Correction/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/not authorized to approve or reject requests/i)).toBeDefined()
+      expect(timesheetApi.getCorrections.mock.calls.length).toBe(corrCountBeforeApprove + 1)
+    })
+
+    // 2. Correction 409 reviewer_unavailable on Reject -> closes modal, preserves error, refreshes queue
+    fireEvent.click(screen.getAllByRole('button', { name: /^Reject$/i })[0])
+    fireEvent.change(screen.getByPlaceholderText(/State clear, actionable reasons/i), {
+      target: { value: 'Reviewer check' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Rejection/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/No reporting manager is currently assigned/i)).toBeDefined()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.queryByRole('button', { name: /Approve Correction/i })).toBeNull()
+    })
+
+    // 3. Reconciliation 403 not_approver on Approve
+    const recCountBeforeApprove = timesheetApi.getReconciliations.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: /Approve Reconciliation/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/not authorized to approve or reject requests/i)).toBeDefined()
+      expect(timesheetApi.getReconciliations.mock.calls.length).toBe(recCountBeforeApprove + 1)
+    })
+
+    // 4. Reconciliation 409 reviewer_unavailable on Reject -> closes modal, preserves error, refreshes queue
+    fireEvent.click(screen.getByRole('button', { name: /^Reject$/i }))
+    fireEvent.change(screen.getByPlaceholderText(/State clear, actionable reasons/i), {
+      target: { value: 'Rec reviewer unavailable' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Rejection/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/No reporting manager is currently assigned/i)).toBeDefined()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(screen.getByText('Approvals Queue is Clear')).toBeDefined()
+    })
   })
 })

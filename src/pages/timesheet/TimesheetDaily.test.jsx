@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserRouter } from 'react-router-dom'
 import { UserContext } from '../../context/UserContext.jsx'
@@ -28,6 +28,7 @@ vi.mock('../../services/api/index.js', () => ({
     deleteSession: vi.fn(),
     submitDay: vi.fn(),
     getOwnSubmissions: vi.fn(),
+    getDiscrepancies: vi.fn().mockResolvedValue([]),
   },
 }))
 
@@ -326,7 +327,12 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Notice: Missing Attendance/i)).toBeDefined()
+      expect(
+        screen.getByText(/No attendance is recorded for the selected date \(a previous-day shift may still be open\)\. Productive hours comparison cannot be computed\./i)
+      ).toBeDefined()
+      expect(screen.queryByText(/No attendance shift is recorded for this date/i)).toBeNull()
       expect(screen.queryByText(/Notice: Attendance Shift Open/i)).toBeNull()
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
     })
   })
 
@@ -477,6 +483,60 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
     await waitFor(() => {
       expect(screen.getByText(/Notice: Incomplete Break/i)).toBeDefined()
     })
+  })
+
+  it('displays Budget Unavailable / Not Configured on HTTP 200 company_settings_not_configured or null budget without triggering Missing Attendance or blocking submission', async () => {
+    // 1. HTTP 200 with company_settings_not_configured and null budget values (even when sessions exist)
+    timesheetApi.getDayView.mockResolvedValueOnce({
+      date: '2026-12-01',
+      total_minutes: 120,
+      budget: {
+        budget_minutes: null,
+        logged_minutes: null,
+        warnings: ['company_settings_not_configured'],
+      },
+      segments: [],
+    })
+
+    const { unmount } = renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByText(/Notice: Budget Unavailable \/ Not Configured/i)).toBeDefined()
+      expect(
+        screen.getByText(/Company settings are not configured yet, so attendance productive-hours budget is unavailable\./i)
+      ).toBeDefined()
+    })
+
+    expect(screen.queryByText(/Notice: Missing Attendance/i)).toBeNull()
+    expect(screen.queryByText(/Informational Notice: Over Budget/i)).toBeNull()
+    expect(screen.queryByText(/Failed to load day timesheet/i)).toBeNull()
+    expect(screen.queryByText(/NaN/i)).toBeNull()
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
+    unmount()
+
+    // 2. Both budget_minutes and logged_minutes null with empty warnings -> displays unavailable notice cleanly
+    timesheetApi.getDayView.mockResolvedValueOnce({
+      date: '2026-12-01',
+      total_minutes: 90,
+      budget: {
+        budget_minutes: null,
+        logged_minutes: null,
+        warnings: [],
+      },
+      segments: [],
+    })
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByText(/Notice: Budget Unavailable \/ Not Configured/i)).toBeDefined()
+      expect(
+        screen.getByText(/Productive-hours budget data is currently unavailable for this date\./i)
+      ).toBeDefined()
+    })
+    expect(screen.queryByText(/Notice: Missing Attendance/i)).toBeNull()
+    expect(screen.queryByText(/NaN/i)).toBeNull()
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
   })
 
   it('supports overnight sessions, rejects equal times, handles 00:00 boundaries, and enforces per-date 24h cap (P0-A)', async () => {
@@ -860,7 +920,10 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
 
     // CEO logs EXECUTIVE_GOVERNANCE with zero Project/Task selectors
     renderTimesheet({ id: 401, name: 'CEO', role: 'CEO' })
-    await waitFor(() => expect(screen.getByText('Log Executive Governance Session')).toBeDefined())
+    await waitFor(() => {
+      expect(screen.getByText('Log Executive Governance Session')).toBeDefined()
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+    })
     expect(screen.queryByLabelText(/^Project/i)).toBeNull()
     expect(screen.queryByLabelText(/^Task/i)).toBeNull()
 
@@ -954,5 +1017,426 @@ describe('Timesheet Phase 2: Daily Logging & Day View', () => {
 
     confirmSpy.mockRestore()
     alertSpy.mockRestore()
+  })
+
+  it('F1: disables session logging and editing when getSessions fails instead of falling back to [], and recovers on Retry', async () => {
+    timesheetApi.getSessions
+      .mockRejectedValueOnce({ response: { status: 500, data: { detail: 'Sessions endpoint error' } } })
+      .mockResolvedValueOnce([])
+
+    renderTimesheet()
+
+    const banner = await screen.findByTestId('day-status-error-banner')
+    expect(banner.textContent).toContain('Session History Unavailable')
+    expect(banner.textContent).toContain('Sessions endpoint error')
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+    expect(screen.queryByTitle('Edit work session')).toBeNull()
+    expect(screen.queryByTitle('Delete work session')).toBeNull()
+
+    fireEvent.click(within(banner).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('day-status-error-banner')).toBeNull()
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+      expect(screen.getByTitle('Edit work session')).toBeDefined()
+    })
+  })
+
+  it('F1: disables controls when getDayView fails while submissions succeed and recovers via Retry', async () => {
+    timesheetApi.getDayView
+      .mockRejectedValueOnce({ response: { status: 500, data: { detail: 'Day view down' } } })
+      .mockResolvedValueOnce(sampleDayView)
+    timesheetApi.getOwnSubmissions.mockResolvedValue([])
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByText(/Day view down/i)).toBeDefined()
+    })
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Retry' })[0])
+    await waitFor(() => {
+      expect(screen.queryByText(/Day view down/i)).toBeNull()
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
+    })
+  })
+
+  it('F1: keeps editable and submission controls disabled during initial loading until selected date status resolves', async () => {
+    let resolveDayView
+    let resolveSubs
+    timesheetApi.getDayView.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDayView = resolve
+        })
+    )
+    timesheetApi.getOwnSubmissions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSubs = resolve
+        })
+    )
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByText(/Loading day and submission status for 2026-11-26/i)).toBeDefined()
+    })
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByLabelText(/End Time/i).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+    expect(screen.queryByTitle('Edit work session')).toBeNull()
+    expect(screen.queryByTitle('Delete work session')).toBeNull()
+
+    resolveDayView(sampleDayView)
+    resolveSubs([])
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+      expect(screen.getByLabelText(/End Time/i).disabled).toBe(false)
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
+      expect(screen.getByTitle('Edit work session')).toBeDefined()
+    })
+  })
+
+  it('F1: protects handleSaveSession and handleDeleteSession against updating state after unmount', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+
+    let resolveCreate
+    timesheetApi.createSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve
+        })
+    )
+
+    const { unmount: unmountSave } = renderTimesheet()
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: 'Alpha Project' })).toBeDefined()
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+    })
+
+    fireEvent.change(screen.getByDisplayValue('Select Project'), { target: { value: '1' } })
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /Build Login API/i })).toBeDefined()
+    })
+    fireEvent.change(screen.getByDisplayValue('Select Task'), { target: { value: '501' } })
+    fireEvent.change(screen.getByLabelText(/Start Time/i), { target: { value: '14:00' } })
+    fireEvent.change(screen.getByLabelText(/End Time/i), { target: { value: '15:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save Entry/i }))
+
+    await waitFor(() => expect(timesheetApi.createSession).toHaveBeenCalledTimes(1))
+    const callsBeforeSaveUnmount = timesheetApi.getDayView.mock.calls.length
+    unmountSave()
+    resolveCreate({ id: 'sess-after-unmount' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(timesheetApi.getDayView.mock.calls.length).toBe(callsBeforeSaveUnmount)
+
+    let rejectDelete
+    timesheetApi.deleteSession.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDelete = reject
+        })
+    )
+
+    const { unmount: unmountDelete } = renderTimesheet()
+    await waitFor(() => {
+      expect(screen.getByTitle('Delete work session')).toBeDefined()
+    })
+    fireEvent.click(screen.getByTitle('Delete work session'))
+    await waitFor(() => expect(timesheetApi.deleteSession).toHaveBeenCalledTimes(1))
+    const callsBeforeDeleteUnmount = timesheetApi.getDayView.mock.calls.length
+    unmountDelete()
+    rejectDelete(new Error('Delete error after unmount'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(timesheetApi.getDayView.mock.calls.length).toBe(callsBeforeDeleteUnmount)
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    confirmSpy.mockRestore()
+    errorSpy.mockRestore()
+  })
+
+  it('F5: refreshes Day View on visibilitychange/focus restore and suppresses duplicate bursts or hidden/non-day calls', async () => {
+    const initialDay = {
+      ...sampleDayView,
+      budget: { budget_minutes: null, logged_minutes: 60, warnings: ['open_attendance'] },
+    }
+    const refreshedDay = {
+      ...sampleDayView,
+      total_minutes: 120,
+      budget: { budget_minutes: 480, logged_minutes: 120, warnings: [] },
+    }
+    timesheetApi.getDayView
+      .mockResolvedValueOnce(initialDay)
+      .mockResolvedValue(refreshedDay)
+
+    renderTimesheet()
+
+    await waitFor(() => {
+      expect(screen.getByText(/Notice: Attendance Shift Open/i)).toBeDefined()
+    })
+    const callsAfterMount = timesheetApi.getDayView.mock.calls.length
+
+    // Hidden tab events must NOT trigger refresh
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    fireEvent(document, new Event('visibilitychange'))
+    fireEvent(window, new Event('focus'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(timesheetApi.getDayView).toHaveBeenCalledTimes(callsAfterMount)
+
+    // Restoring visibility + immediate focus burst coalesces into ONE refresh
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    fireEvent(document, new Event('visibilitychange'))
+    fireEvent(window, new Event('focus'))
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Notice: Attendance Shift Open/i)).toBeNull()
+      expect(timesheetApi.getDayView).toHaveBeenCalledTimes(callsAfterMount + 1)
+    })
+
+    // Non-day views do not fire Day View refresh on window focus
+    fireEvent.click(screen.getByRole('button', { name: 'Week View' }))
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    fireEvent(window, new Event('focus'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(timesheetApi.getDayView).toHaveBeenCalledTimes(callsAfterMount + 1)
+  })
+
+  it('F5: advances auto-selected current day on company-local date rollover while preserving user-selected historical dates', async () => {
+    // 1. Auto-selected today (2026-11-26) advances to 2026-11-27 on rollover without redundant fetch for 2026-11-26
+    timesheetApi.getEmployeeDashboard
+      .mockResolvedValueOnce({ date: '2026-11-26' })
+      .mockResolvedValueOnce({ date: '2026-11-27' })
+    timesheetApi.getDayView.mockImplementation((dateStr) =>
+      Promise.resolve({ ...sampleDayView, date: dateStr })
+    )
+
+    const { unmount } = renderTimesheet()
+    await waitFor(() => {
+      expect(screen.getByText(/November 26, 2026/i)).toBeDefined()
+    })
+    const nov26CallsBeforeRollover = timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-26').length
+
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => {
+      expect(screen.getByText(/November 27, 2026/i)).toBeDefined()
+      expect(timesheetApi.getDayView).toHaveBeenCalledWith('2026-11-27')
+    })
+    expect(timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-26').length).toBe(nov26CallsBeforeRollover)
+    unmount()
+
+    // 2. User-selected historical date (2026-11-25) is preserved across rollover and refreshes 2026-11-25
+    timesheetApi.getDayView.mockClear()
+    timesheetApi.getEmployeeDashboard
+      .mockResolvedValueOnce({ date: '2026-11-26' })
+      .mockResolvedValueOnce({ date: '2026-11-27' })
+
+    const { unmount: unmountHist } = renderTimesheet()
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+    })
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/November 25, 2026/i)).toBeDefined()
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+    })
+
+    const nov25CallsBeforeFocus = timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-25').length
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => {
+      expect(timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-25').length).toBe(nov25CallsBeforeFocus + 1)
+    })
+    expect(screen.getByText(/November 25, 2026/i)).toBeDefined()
+    expect(screen.queryByText(/November 27, 2026/i)).toBeNull()
+    unmountHist()
+
+    // 3. Company-local midnight timer advances open Day View past midnight in company timezone
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      vi.setSystemTime(new Date('2026-11-26T23:59:50+05:30'))
+      timesheetApi.getDayView.mockClear()
+      timesheetApi.getEmployeeDashboard
+        .mockResolvedValueOnce({ date: '2026-11-26' })
+        .mockResolvedValueOnce({ date: '2026-11-27' })
+
+      renderTimesheet()
+      await waitFor(() => {
+        expect(screen.getByText(/November 26, 2026/i)).toBeDefined()
+      })
+
+      await vi.advanceTimersByTimeAsync(15_000)
+
+      await waitFor(() => {
+        expect(screen.getByText(/November 27, 2026/i)).toBeDefined()
+        expect(timesheetApi.getDayView).toHaveBeenCalledWith('2026-11-27')
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('F5: ignores stale resume refresh after user changes date mid-flight and preserves F1 fail-closed on refresh failure', async () => {
+    let resolveDashResume
+    timesheetApi.getEmployeeDashboard
+      .mockResolvedValueOnce({ date: '2026-11-26' })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveDashResume = resolve
+          })
+      )
+      .mockResolvedValue({ date: '2026-11-25' })
+
+    renderTimesheet()
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+    })
+
+    // Start focus refresh on 2026-11-26 while dashboard check stays pending
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => expect(timesheetApi.getEmployeeDashboard).toHaveBeenCalledTimes(2))
+
+    // User manually switches to 2026-11-25 while resume dashboard check is in-flight
+    fireEvent.click(screen.getByRole('button', { name: /← Prev/i }))
+    await waitFor(() => {
+      expect(screen.getByText(/November 25, 2026/i)).toBeDefined()
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+    })
+
+    const nov25CallsBeforeStaleDash = timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-25').length
+    const nov26CallsBeforeStaleDash = timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-26').length
+
+    // Late dashboard resolution for 2026-11-27 must NOT hijack 2026-11-25 or re-fetch 2026-11-26
+    resolveDashResume({ date: '2026-11-27' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(screen.getByText(/November 25, 2026/i)).toBeDefined()
+    expect(timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-25').length).toBe(nov25CallsBeforeStaleDash)
+    expect(timesheetApi.getDayView.mock.calls.filter(([d]) => d === '2026-11-26').length).toBe(nov26CallsBeforeStaleDash)
+
+    // Subsequent focus refresh on 2026-11-25 encountering getOwnSubmissions failure fails closed (F1)
+    await new Promise((resolve) => setTimeout(resolve, 110))
+    timesheetApi.getOwnSubmissions.mockRejectedValueOnce(new Error('Focus status check failed'))
+    fireEvent(window, new Event('focus'))
+
+    const banner = await screen.findByTestId('day-status-error-banner')
+    expect(banner.textContent).toContain('Focus status check failed')
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+  })
+
+  it('F3: pauses Timesheet controls without Asia/Kolkata fallback while company settings are loading, fails closed on missing settings, and applies configured company_timezone once loaded', async () => {
+    let resolveSettings
+    timesheetApi.getCompanySettings.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSettings = resolve
+        })
+    )
+    timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-26' })
+    timesheetApi.getDiscrepancies.mockResolvedValue([
+      {
+        id: 88,
+        employee_id: 101,
+        local_date: '2026-11-26',
+        affected_field: 'check_in',
+        original_instant: '2026-11-26T14:00:00+05:30', // 2:00 PM IST == 3:30 AM EST (America/New_York)
+        corrected_instant: '2026-11-26T15:00:00+05:30', // 3:00 PM IST == 4:30 AM EST (America/New_York)
+        side: 'CORRECTED',
+        resolved_at: null,
+      },
+    ])
+    timesheetApi.getDayView.mockResolvedValue({
+      date: '2026-11-26',
+      total_minutes: 60,
+      budget: null,
+      segments: [
+        {
+          id: 'seg-no-tz',
+          session_id: 'seg-no-tz',
+          category: 'PROJECT',
+          project_name: 'Alpha Project',
+          task_name: 'Build Login API',
+          start_at: '2026-11-26T14:00:00+05:30', // 2:00 PM IST == 3:30 AM EST
+          end_at: '2026-11-26T15:00:00+05:30',
+          duration_minutes: 60,
+        },
+      ],
+    })
+
+    const { unmount } = renderTimesheet()
+
+    // While settings are still pending: Day View is paused and must not load Day View or show Asia/Kolkata times
+    expect(screen.getByText(/Loading company date and submission status/i)).toBeDefined()
+    const datePickerBtn = screen.getByRole('button', { name: 'Select date' })
+    expect(datePickerBtn.disabled).toBe(true)
+    fireEvent.click(datePickerBtn)
+    expect(screen.queryByRole('button', { name: 'Previous month' })).toBeNull()
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+    expect(timesheetApi.getDayView).not.toHaveBeenCalled()
+
+    // Switching to Discrepancies before settings resolve must NOT format instants in Asia/Kolkata
+    fireEvent.click(screen.getByRole('button', { name: 'Discrepancies' }))
+    await waitFor(() => {
+      expect(screen.getByText(/Flag #88/i)).toBeDefined()
+    })
+    expect(screen.queryByText(/2:00 PM/i)).toBeNull()
+    expect(screen.queryByText(/3:00 PM/i)).toBeNull()
+
+    // Resolve company settings with America/New_York -> immediately formats Discrepancies & Day View in America/New_York
+    resolveSettings({ company_timezone: 'America/New_York' })
+    await waitFor(() => {
+      expect(screen.getByText(/3:30 AM/i)).toBeDefined()
+      expect(screen.getByText(/4:30 AM/i)).toBeDefined()
+    })
+    expect(screen.queryByText(/2:00 PM/i)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Day View' }))
+    await waitFor(() => {
+      expect(timesheetApi.getDayView).toHaveBeenCalledWith('2026-11-26')
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+      expect(screen.getByRole('button', { name: 'Select date' }).disabled).toBe(false)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Select date' }))
+    expect(screen.getByRole('button', { name: 'Previous month' })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'Select date' }))
+    const timelineCard = screen.getByTestId('timeline-card-seg-no-tz')
+    expect(timelineCard.dataset.startHour).toBe('3.5')
+    expect(timelineCard.textContent).toContain('3:30 AM')
+    expect(timelineCard.textContent).not.toContain('2:00 PM')
+    unmount()
+
+    // Unavailable / missing company_timezone (503 -> Retry -> America/New_York) fails closed without Asia/Kolkata
+    timesheetApi.getDayView.mockClear()
+    timesheetApi.getCompanySettings
+      .mockResolvedValueOnce({ company_timezone: null })
+      .mockResolvedValueOnce({ company_timezone: 'America/New_York' })
+
+    renderTimesheet()
+    await waitFor(() => {
+      expect(screen.getByText(/Company timezone configuration is missing or invalid/i)).toBeDefined()
+    })
+    const cardWhileUnavailable = await screen.findByTestId('timeline-card-seg-no-tz')
+    expect(screen.getByLabelText(/Start Time/i).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Save Entry/i }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(true)
+    expect(screen.queryByTitle('Edit work session')).toBeNull()
+    expect(screen.queryByTitle('Delete work session')).toBeNull()
+    expect(cardWhileUnavailable.textContent).not.toContain('2:00 PM')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/i }))
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Start Time/i).disabled).toBe(false)
+      expect(screen.getByRole('button', { name: /Submit Day's Timesheet/i }).disabled).toBe(false)
+      expect(screen.getByTitle('Edit work session')).toBeDefined()
+      expect(screen.getByTestId('timeline-card-seg-no-tz').textContent).toContain('3:30 AM')
+    })
   })
 })

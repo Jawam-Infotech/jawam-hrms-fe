@@ -246,47 +246,72 @@ export function resolveCompanyTimezoneForDate(
 
 /**
  * Returns the YYYY-MM-DD calendar date of an ISO instant in the target IANA timezone.
+ * Never falls back to Asia/Kolkata when timeZone is missing or invalid.
  */
-export function getDateKeyInTimezone(isoInstant, timeZone = COMPANY_TIMEZONE) {
+export function getDateKeyInTimezone(isoInstant, timeZone) {
   if (!isoInstant) return null
   const date = new Date(isoInstant)
   if (isNaN(date.getTime()) || !isValidTimesheetTimezone(timeZone)) return null
   try {
-    return getZonedDateTimeParts(date.getTime(), timeZone).dateStr
+    return getZonedDateTimeParts(date.getTime(), timeZone.trim()).dateStr
   } catch {
     return null
   }
 }
 
 /**
- * Resolves the numeric UTC offset string (e.g. '+05:30') for an IANA timezone at a date/time.
+ * Returns today's YYYY-MM-DD calendar date in the configured company IANA timezone.
+ * Returns null when timezone configuration is missing or invalid.
  */
-export function getTimezoneOffsetForZone(timeZone = COMPANY_TIMEZONE, dateStr = null, timeStr = '12:00:00') {
-  if (!isValidTimesheetTimezone(timeZone)) return DEFAULT_TIMEZONE_OFFSET
+export function getCompanyTodayDateString(companyTimezone, now = new Date()) {
+  if (!isValidTimesheetTimezone(companyTimezone)) return null
+  const refDate = now instanceof Date ? now : new Date(now)
+  if (isNaN(refDate.getTime())) return null
+  return getDateKeyInTimezone(refDate.toISOString(), companyTimezone.trim())
+}
+
+/**
+ * Returns Monday..Sunday YYYY-MM-DD week boundaries in the configured company IANA timezone
+ * from either a civil YYYY-MM-DD date or an ISO instant/Date. Returns [] if unavailable.
+ */
+export function getWeekDatesInTimezone(dateOrInstant, companyTimezone) {
+  if (isValidIsoDate(dateOrInstant)) {
+    return getWeekDatesInCivilCalendar(dateOrInstant)
+  }
+  const iso = dateOrInstant instanceof Date ? dateOrInstant.toISOString() : dateOrInstant
+  const dateKey = getDateKeyInTimezone(iso, companyTimezone)
+  return dateKey ? getWeekDatesInCivilCalendar(dateKey) : []
+}
+
+/**
+ * Resolves the numeric UTC offset string (e.g. '+05:30') for an IANA timezone at a date/time.
+ * Returns null when timeZone is missing or invalid.
+ */
+export function getTimezoneOffsetForZone(timeZone, dateStr = null, timeStr = '12:00:00') {
+  if (!isValidTimesheetTimezone(timeZone)) return null
+  const zone = timeZone.trim()
   if (dateStr && isValidIsoDate(dateStr)) {
-    const resolved = resolveZonedDateTime(dateStr, timeStr, timeZone)
+    const resolved = resolveZonedDateTime(dateStr, timeStr, zone)
     if (resolved.valid && resolved.offset) return resolved.offset
   }
   try {
-    const nowParts = getZonedDateTimeParts(Date.now(), timeZone)
+    const nowParts = getZonedDateTimeParts(Date.now(), zone)
     return formatOffsetFromMinutes(Math.round((nowParts.asUtcMs - Math.floor(Date.now() / 1000) * 1000) / 60000))
   } catch {
-    // Fall back safely if runtime Intl does not recognize the zone
+    return null
   }
-  return DEFAULT_TIMEZONE_OFFSET
 }
 
 /**
  * Extracts { hour, minute, hhmm } from an ISO instant in the target company timezone.
- * Never falls back to the browser's local timezone.
+ * Never falls back to the browser's local timezone or Asia/Kolkata when timeZone is missing/invalid.
  */
-export function getTimePartsInTimezone(isoInstant, timeZone = COMPANY_TIMEZONE) {
+export function getTimePartsInTimezone(isoInstant, timeZone) {
   if (!isoInstant) return null
   const date = new Date(isoInstant)
-  if (isNaN(date.getTime())) return null
+  if (isNaN(date.getTime()) || !isValidTimesheetTimezone(timeZone)) return null
 
-  const zone = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : COMPANY_TIMEZONE
-  if (!isValidTimesheetTimezone(zone)) return null
+  const zone = timeZone.trim()
 
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -309,10 +334,12 @@ export function getTimePartsInTimezone(isoInstant, timeZone = COMPANY_TIMEZONE) 
 }
 
 /**
- * Formats a single ISO instant into '9:30 AM' in the target company timezone.
+ * Formats a single ISO instant into '9:30 AM' in the target timezone.
+ * Defaults to COMPANY_TIMEZONE only when timeZone is omitted (undefined);
+ * explicit null/empty/invalid timezone values return '' without silent fallback.
  */
 export function formatInstantTime(isoInstant, timeZone = COMPANY_TIMEZONE) {
-  if (!isoInstant || !isValidTimesheetTimezone(timeZone || COMPANY_TIMEZONE)) return ''
+  if (!isoInstant || !isValidTimesheetTimezone(timeZone)) return ''
   try {
     const d = new Date(isoInstant)
     if (isNaN(d.getTime())) return ''
@@ -320,7 +347,7 @@ export function formatInstantTime(isoInstant, timeZone = COMPANY_TIMEZONE) {
       hour: 'numeric',
       minute: '2-digit',
       hour12: true,
-      timeZone: timeZone || COMPANY_TIMEZONE,
+      timeZone: timeZone.trim(),
     })
   } catch {
     return ''
@@ -340,7 +367,8 @@ export function formatInstantRange(startInstant, endInstant, timeZone = COMPANY_
 /**
  * Creates an offset-aware ISO 8601 timestamp with explicit timezone offset.
  * Accepts either an explicit offset ('+05:30') or an IANA timezone ('Asia/Kolkata').
- * Returns null if an invalid date/time or nonexistent DST transition time is supplied with an IANA zone.
+ * Preserves the §5.6 '+05:30' serialization default when offsetOrZone is omitted (undefined);
+ * explicit null/empty/invalid values return null without silent fallback.
  */
 export function combineDateAndTime(dateStr, timeStr, offsetOrZone = COMPANY_TIMEZONE) {
   if (!dateStr || !timeStr) return null
@@ -348,8 +376,7 @@ export function combineDateAndTime(dateStr, timeStr, offsetOrZone = COMPANY_TIME
   if (typeof offsetOrZone === 'string' && /^[+-]\d{2}:\d{2}$/.test(offsetOrZone)) {
     return `${dateStr}T${cleanTime}${offsetOrZone}`
   }
-  const zone = offsetOrZone || COMPANY_TIMEZONE
-  const resolved = resolveZonedDateTime(dateStr, cleanTime, zone)
+  const resolved = resolveZonedDateTime(dateStr, cleanTime, offsetOrZone)
   return resolved.valid ? resolved.iso : null
 }
 
@@ -590,8 +617,25 @@ export function mapTimesheetApiError(error, defaultMessage = 'An error occurred 
 export const TIMESHEET_ERROR_MESSAGES = {
   overlap: 'Overlapping work sessions for the same employee are prohibited.',
   daily_cap: 'Combined Timesheet duration on one calendar day cannot exceed 24 hours.',
+  missing_instant: 'Both start and end timestamps are required.',
+  end_not_after_start: 'End time must be strictly after start time.',
+  future_date: 'Cannot log time in advance (future dates are prohibited).',
+  ceo_project_refused: 'The CEO cannot log PROJECT timesheet sessions.',
+  project_and_task_required: 'PROJECT entries require both a selected project and an assigned task.',
+  project_not_found: 'The selected project could not be found.',
+  task_not_found: 'The selected task could not be found.',
   not_an_active_member: 'Active Project membership is required to log time against a Project.',
+  task_not_in_project: 'The selected task does not belong to the selected project.',
+  task_not_assigned: 'You can only log time against tasks assigned to you.',
   task_not_eligible: 'Only tasks in TODO, IN_PROGRESS, or BLOCKED status can be logged.',
+  hr_category_only: 'The Human Resources category is restricted to HR users.',
+  hr_category_no_project: 'Human Resources sessions cannot be linked to a project or task.',
+  ceo_only_category: 'Executive Governance sessions are restricted to the CEO.',
+  governance_no_project: 'Executive Governance sessions cannot be linked to a project or task.',
+  day_locked: 'This timesheet day is already submitted or approved and cannot be modified.',
+  referenced_by_submission: 'This work session is referenced by a submission history and cannot be deleted.',
+  date_required: 'A calendar date parameter is required.',
+  snapshot_integrity: 'Unable to load frozen submission segment details due to a server snapshot integrity error.',
   submitted: 'This day is locked for review or approved.',
   approved: 'This day is already approved and locked.',
   submission_forbidden: 'HR and CEO roles cannot submit timesheets (G-10).',
@@ -602,6 +646,34 @@ export const TIMESHEET_ERROR_MESSAGES = {
   self_approval: 'Self-approval is strictly prohibited (TS-D-52).',
   not_approver: 'You are not authorized to approve or reject requests for this employee (TS-D-52, TA-1).',
   reviewer_unavailable: 'No reporting manager is currently assigned to review this request. Please contact CEO or HR.',
+  correction_raise_forbidden: 'HR and CEO roles cannot raise timesheet correction requests.',
+  invalid_entry: 'One or more correction entries are invalid. Please review your changes.',
+  no_approved_submission: 'Corrections can only be requested for an approved timesheet day.',
+  naive_datetime: 'Session timestamps must include an explicit timezone offset.',
+  entry_outside_date: 'Corrected entries must fall within the selected company-local date window.',
+  unknown_change_type: 'Correction entry change type must be CARRIED, ADDED, CHANGED, or REMOVED.',
+  added_has_original: 'Newly added correction entries cannot reference an existing session ID.',
+  unknown_original: 'The original work session referenced by this correction could not be found.',
+  duplicate_entry: 'Each original work session may appear only once in a correction request.',
+  unknown_break_change: 'Break entry change type must be ADDED, CHANGED, or REMOVED.',
+  break_reference_required: 'A valid attendance break session reference is required.',
+  duplicate_break_entry: 'Each attendance break session may appear only once in a correction request.',
+  unknown_break: 'The referenced attendance break session could not be found.',
+  break_outside_date: 'The referenced attendance break session does not belong to this company-local date.',
+  invalid_status: 'Invalid status filter value provided.',
+  flag_closed: 'This discrepancy flag is already resolved and closed.',
+  listing_forbidden: 'You are not authorized to view this listing.',
+  subject_not_ceo_report: 'The selected employee must be a Team Leader reporting directly to the CEO.',
+  subject_not_tl: 'Only a Team Leader can be proposed for designation.',
+  designee_not_active_tl: 'The selected designee must be an active Team Leader.',
+  designee_is_subject: 'An employee cannot be designated as their own reviewer.',
+  not_proposed: 'Only proposed designations can be confirmed.',
+  invalid_resolution: 'Please provide both a resolution note and a valid reporting manager.',
+  not_active: 'This missing-manager flag has already been resolved.',
+  candidate_is_employee: 'An employee cannot be assigned as their own reporting manager.',
+  candidate_not_found: 'The selected reporting manager candidate could not be found.',
+  candidate_inactive: 'The selected reporting manager candidate is inactive.',
+  candidate_not_team_lead: 'The selected reporting manager candidate must be a Team Leader.',
   stale_correction: 'This correction is stale because an original entry is no longer current. Please refresh.',
   stale_reconciliation: 'This reconciliation flag has already been updated or resolved. Please refresh.',
   not_pending: 'This request is no longer in pending status.',
@@ -614,6 +686,7 @@ export const TIMESHEET_ERROR_MESSAGES = {
   note_required: 'A non-empty note is required.',
   response_required: 'A non-empty clarification response is required.',
   invalid_action: 'Invalid action specified for this request.',
+  unknown_action: 'Unsupported action specified for this request.',
   unknown_outcome: 'Completion decision must be APPROVED or REOPENED.',
   cancellation_pending: 'A cancellation request is already pending.',
   cancellation_not_pending: 'This request was already decided or withdrawn.',
@@ -944,7 +1017,7 @@ export async function fetchEligibleTasksForProject(
 export function computeTimelineCardsLayout(
   segments = [],
   hourHeight = 76,
-  defaultDateTimezone = COMPANY_TIMEZONE,
+  defaultDateTimezone = null,
   timelineStartHour = 0
 ) {
   const GAP = 8
@@ -1007,4 +1080,143 @@ export function computeTimelineCardsLayout(
       isShort,
     }
   })
+}
+
+/**
+ * Returns true only when a correction or reconciliation row has PENDING backend status
+ * and explicitly grants backend-calculated decision permission (`can_decide === true`).
+ */
+export function canDecideTimesheetReviewItem(item) {
+  if (!item || typeof item !== 'object') return false
+  const rawStatus =
+    item.isCorrection && Object.prototype.hasOwnProperty.call(item, 'backendStatus')
+      ? item.backendStatus
+      : item.status
+  return rawStatus === 'PENDING' && item.can_decide === true
+}
+
+function shouldRefreshApprovalQueueOnError(err) {
+  const status = err?.response?.status
+  return status === 403 || status === 404 || status === 409
+}
+
+function getUnauthorizedDecisionMessage(item) {
+  const rawStatus =
+    item?.isCorrection && Object.prototype.hasOwnProperty.call(item, 'backendStatus')
+      ? item.backendStatus
+      : item?.status
+  if (item && rawStatus !== 'PENDING') {
+    return 'Only pending requests can be approved or rejected.'
+  }
+  return TIMESHEET_ERROR_MESSAGES.not_approver
+}
+
+/**
+ * Builds the submission, correction, and reconciliation decision handlers with independent
+ * status (`PENDING`) and `can_decide === true` enforcement for corrections and reconciliations.
+ */
+export function createReviewDecisionHandlers({
+  timesheetApiClient,
+  getIsDeciding,
+  setIsDeciding,
+  setIsDecidingSubmission,
+  setDecisionError,
+  loadApprovalQueue,
+  getApprovalQueueItems,
+  getPendingReconciliations,
+  getIsMounted,
+}) {
+  const runDecision = async ({ execute, fallbackMessage, returnOutcome = false }) => {
+    if (getIsDeciding?.()) return returnOutcome ? false : undefined
+    setIsDeciding?.(true)
+    setIsDecidingSubmission(true)
+    setDecisionError(null)
+    try {
+      await execute()
+      await loadApprovalQueue()
+      return returnOutcome ? true : undefined
+    } catch (err) {
+      if (getIsMounted && !getIsMounted()) return returnOutcome ? false : undefined
+      setDecisionError(getTimesheetErrorMessage(err, fallbackMessage))
+      if (shouldRefreshApprovalQueueOnError(err)) {
+        await loadApprovalQueue()
+        return returnOutcome ? true : undefined
+      }
+      return returnOutcome ? false : undefined
+    } finally {
+      setIsDeciding?.(false)
+      if (!getIsMounted || getIsMounted()) {
+        setIsDecidingSubmission(false)
+      }
+    }
+  }
+
+  const handleApproveSubmission = async (submissionId, item) => {
+    const targetItem =
+      item ?? getApprovalQueueItems?.().find((entry) => String(entry?.id) === String(submissionId))
+    if (targetItem?.isCorrection && !canDecideTimesheetReviewItem(targetItem)) {
+      setDecisionError(getUnauthorizedDecisionMessage(targetItem))
+      return
+    }
+    await runDecision({
+      execute: () =>
+        targetItem?.isCorrection
+          ? timesheetApiClient.decideCorrection(submissionId, { action: 'APPROVE' })
+          : timesheetApiClient.decideSubmission(submissionId, { action: 'APPROVE' }),
+      fallbackMessage: 'Failed to approve item',
+    })
+  }
+
+  const handleRejectSubmission = async (submissionId, reason, item) => {
+    const targetItem =
+      item ?? getApprovalQueueItems?.().find((entry) => String(entry?.id) === String(submissionId))
+    if (targetItem?.isCorrection && !canDecideTimesheetReviewItem(targetItem)) {
+      setDecisionError(getUnauthorizedDecisionMessage(targetItem))
+      return false
+    }
+    return runDecision({
+      execute: () =>
+        targetItem?.isCorrection
+          ? timesheetApiClient.decideCorrection(submissionId, { action: 'REJECT', reason })
+          : timesheetApiClient.decideSubmission(submissionId, { action: 'REJECT', reason }),
+      fallbackMessage: 'Failed to reject item',
+      returnOutcome: true,
+    })
+  }
+
+  const handleApproveReconciliation = async (recId, rec) => {
+    if (!recId || typeof timesheetApiClient?.decideReconciliation !== 'function') return
+    const targetRec =
+      rec ?? getPendingReconciliations?.().find((entry) => String(entry?.id) === String(recId))
+    if (!canDecideTimesheetReviewItem(targetRec)) {
+      setDecisionError(getUnauthorizedDecisionMessage(targetRec))
+      return
+    }
+    await runDecision({
+      execute: () => timesheetApiClient.decideReconciliation(recId, { action: 'APPROVE', reason: '' }),
+      fallbackMessage: 'Failed to approve reconciliation request',
+    })
+  }
+
+  const handleRejectReconciliation = async (recId, reason, rec) => {
+    if (!recId || typeof timesheetApiClient?.decideReconciliation !== 'function') return false
+    const targetRec =
+      rec ?? getPendingReconciliations?.().find((entry) => String(entry?.id) === String(recId))
+    if (!canDecideTimesheetReviewItem(targetRec)) {
+      setDecisionError(getUnauthorizedDecisionMessage(targetRec))
+      return false
+    }
+    return runDecision({
+      execute: () => timesheetApiClient.decideReconciliation(recId, { action: 'REJECT', reason }),
+      fallbackMessage: 'Failed to reject reconciliation request',
+      returnOutcome: true,
+    })
+  }
+
+  return {
+    handleApproveSubmission,
+    handleRejectSubmission,
+    handleApproveReconciliation,
+    handleRejectReconciliation,
+  }
 }

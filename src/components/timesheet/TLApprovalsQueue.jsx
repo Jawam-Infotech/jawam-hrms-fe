@@ -1,14 +1,22 @@
 import { useState, useMemo } from 'react'
 import { CheckCircle2, XCircle, Clock, AlertCircle, RefreshCw, ChevronDown, ChevronUp } from 'lucide-react'
 import {
-  COMPANY_TIMEZONE,
   formatMinutes,
   calculateMinutesFromInstants,
+  canDecideTimesheetReviewItem,
   formatInstantTime,
   formatInstantRange,
   getDateKeyInTimezone,
+  isValidTimesheetTimezone,
 } from '../../utils/timesheetUtils.js'
 import TimesheetRejectionModal from './TimesheetRejectionModal.jsx'
+
+function formatQueueTimestamp(iso, timeZone) {
+  if (!iso || !isValidTimesheetTimezone(timeZone)) return '—'
+  const datePart = getDateKeyInTimezone(iso, timeZone) || String(iso).slice(0, 10)
+  const timePart = formatInstantTime(iso, timeZone)
+  return timePart ? `${datePart} ${timePart}` : datePart
+}
 
 const CHANGE_TYPE_BADGE_CLASSES = {
   ADDED: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
@@ -36,7 +44,7 @@ export default function TLApprovalsQueue({
   isDeciding = false,
   decisionError = null,
   isCEO = false,
-  companyTimezone = COMPANY_TIMEZONE,
+  companyTimezone = null,
   correctionSlaDays = 2,
 }) {
   const [rejectingItem, setRejectingItem] = useState(null)
@@ -174,6 +182,8 @@ export default function TLApprovalsQueue({
           userNamesById[String(item.employee_id)] ||
           (item.employee_id ? `Employee #${item.employee_id}` : 'Team Member')
 
+        const showDecisionButtons = item.isCorrection ? canDecideTimesheetReviewItem(item) : true
+
         return (
           <div
             key={itemKey}
@@ -190,7 +200,9 @@ export default function TLApprovalsQueue({
                   </span>
                   {item.isCorrection ? (
                     <span className="rounded-full bg-purple-100 px-2.5 py-0.5 text-[11px] font-bold text-purple-800">
-                      CORRECTION REQUEST
+                      {item.backendStatus && item.backendStatus !== 'PENDING'
+                        ? `CORRECTION (${item.backendStatus})`
+                        : 'CORRECTION REQUEST'}
                     </span>
                   ) : (
                     <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
@@ -228,25 +240,33 @@ export default function TLApprovalsQueue({
                   {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleOpenReject({ ...item, employee_name: employeeName })}
-                  disabled={isDeciding}
-                  className="flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 transition disabled:opacity-50"
-                >
-                  <XCircle className="h-3.5 w-3.5" />
-                  Reject
-                </button>
+                {showDecisionButtons ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenReject({ ...item, employee_name: employeeName })}
+                      disabled={isDeciding}
+                      className="flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 transition disabled:opacity-50"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      Reject
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => onApprove(item.id, item)}
-                  disabled={isDeciding}
-                  className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition disabled:opacity-50"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  {item.isCorrection ? 'Approve Correction' : 'Approve Day'}
-                </button>
+                    <button
+                      type="button"
+                      onClick={() => onApprove(item.id, item)}
+                      disabled={isDeciding}
+                      className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {item.isCorrection ? 'Approve Correction' : 'Approve Day'}
+                    </button>
+                  </>
+                ) : (
+                  <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
+                    View Only
+                  </span>
+                )}
               </div>
             </div>
 
@@ -397,6 +417,7 @@ export default function TLApprovalsQueue({
               rec.employee_name ||
               userNamesById[String(rec.employee_id)] ||
               (rec.employee_id ? `Employee #${rec.employee_id}` : 'Team Member')
+            const canDecideRec = canDecideTimesheetReviewItem(rec)
 
             return (
               <div
@@ -409,6 +430,11 @@ export default function TLApprovalsQueue({
                     <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
                       RECONCILIATION #{rec.id}
                     </span>
+                    {rec.status && rec.status !== 'PENDING' && (
+                      <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
+                        {rec.status}
+                      </span>
+                    )}
                     {rec.discrepancy_flag_id && (
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
                         Flag #{rec.discrepancy_flag_id}
@@ -421,7 +447,7 @@ export default function TLApprovalsQueue({
                       <>
                         <span> • </span>
                         <span>
-                          Requested: {getDateKeyInTimezone(rec.requested_at, companyTimezone) || String(rec.requested_at).slice(0, 10)} {formatInstantTime(rec.requested_at, companyTimezone)}
+                          Requested: {formatQueueTimestamp(rec.requested_at, companyTimezone)}
                         </span>
                       </>
                     )}
@@ -429,7 +455,7 @@ export default function TLApprovalsQueue({
                       <>
                         <span> • </span>
                         <span>
-                          Decided: {getDateKeyInTimezone(rec.decided_at, companyTimezone) || String(rec.decided_at).slice(0, 10)} {formatInstantTime(rec.decided_at, companyTimezone)}
+                          Decided: {formatQueueTimestamp(rec.decided_at, companyTimezone)}
                         </span>
                       </>
                     )}
@@ -442,30 +468,38 @@ export default function TLApprovalsQueue({
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleOpenReject({
-                        ...rec,
-                        isReconciliation: true,
-                        employee_name: empName,
-                      })
-                    }
-                    disabled={isDeciding}
-                    className="flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 transition disabled:opacity-50"
-                  >
-                    <XCircle className="h-3.5 w-3.5" />
-                    Reject
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onApproveReconciliation?.(rec.id, rec)}
-                    disabled={isDeciding}
-                    className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition disabled:opacity-50"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Approve Reconciliation
-                  </button>
+                  {canDecideRec ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenReject({
+                            ...rec,
+                            isReconciliation: true,
+                            employee_name: empName,
+                          })
+                        }
+                        disabled={isDeciding}
+                        className="flex items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-100 transition disabled:opacity-50"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        Reject
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onApproveReconciliation?.(rec.id, rec)}
+                        disabled={isDeciding}
+                        className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 transition disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Approve Reconciliation
+                      </button>
+                    </>
+                  ) : (
+                    <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
+                      View Only
+                    </span>
+                  )}
                 </div>
               </div>
             )

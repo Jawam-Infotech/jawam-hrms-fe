@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserRouter } from 'react-router-dom'
 import { UserContext } from '../../context/UserContext.jsx'
 import Timesheet from './Timesheet.jsx'
+import TimesheetCorrectionModal from '../../components/timesheet/TimesheetCorrectionModal.jsx'
 
 vi.mock('../../layouts/DashboardLayout', () => ({
   default: ({ children }) => <div data-testid="dashboard-layout">{children}</div>,
@@ -17,6 +18,7 @@ vi.mock('../../services/api/index.js', () => ({
   },
   timesheetApi: {
     getEmployeeDashboard: vi.fn(),
+    getCompanySettings: vi.fn(),
     getDayView: vi.fn(),
     getWeeklySummary: vi.fn(),
     createSession: vi.fn(),
@@ -86,6 +88,7 @@ describe('Timesheet Phase 5: Post-Approval Corrections & Discrepancy Flags', () 
   beforeEach(() => {
     vi.clearAllMocks()
     timesheetApi.getEmployeeDashboard.mockResolvedValue({ date: '2026-11-26' })
+    timesheetApi.getCompanySettings.mockResolvedValue({ company_timezone: 'Asia/Kolkata' })
     projectsApi.getProjects.mockResolvedValue({
       results: [{ id: 1, name: 'Alpha Project', status: 'ACTIVE', members: [{ id: 101 }] }],
     })
@@ -583,5 +586,269 @@ describe('Timesheet Phase 5: Post-Approval Corrections & Discrepancy Flags', () 
     expect(await screen.findByRole('dialog')).toBeDefined()
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('F1: protects TimesheetCorrectionModal state updates (catch and finally) after unmount while submission is pending', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let rejectCreate
+    timesheetApi.createCorrection.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectCreate = reject
+        })
+    )
+
+    const onCloseSpy = vi.fn()
+    const onSuccessSpy = vi.fn()
+
+    const { unmount } = render(
+      <TimesheetCorrectionModal
+        isOpen
+        date="2026-11-26"
+        currentSegments={[
+          {
+            id: 'seg-1',
+            session_id: 'seg-1',
+            category: 'PROJECT',
+            project_id: 1,
+            project_name: 'Alpha Project',
+            task_id: 501,
+            task_name: 'Build Login API',
+            start_at: '2026-11-26T09:00:00+05:30',
+            end_at: '2026-11-26T17:00:00+05:30',
+            duration_minutes: 480,
+          },
+        ]}
+        projects={[{ id: 1, name: 'Alpha Project', status: 'ACTIVE', members: [{ id: 101 }] }]}
+        currentUser={mockEmployee}
+        onClose={onCloseSpy}
+        onCorrectionSuccess={onSuccessSpy}
+      />
+    )
+
+    fireEvent.click(screen.getByTitle('Remove from correction'))
+    fireEvent.change(screen.getByLabelText(/Correction Reason/i), {
+      target: { value: 'Unmount while pending' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Submit Correction Request/i }))
+
+    await waitFor(() => expect(timesheetApi.createCorrection).toHaveBeenCalledTimes(1))
+    unmount()
+
+    rejectCreate(new Error('Failed after unmount'))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(onSuccessSpy).not.toHaveBeenCalled()
+    expect(onCloseSpy).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    // Also verify Timesheet + modal resolution after parent unmount triggers no refresh or error
+    let resolveCreate
+    timesheetApi.createCorrection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve
+        })
+    )
+    const { unmount: unmountParent } = renderTimesheet(mockEmployee)
+    fireEvent.click(await screen.findByRole('button', { name: /Request Correction/i }))
+    await screen.findByRole('dialog')
+    fireEvent.click(screen.getByTitle('Remove from correction'))
+    fireEvent.change(screen.getByLabelText(/Correction Reason/i), {
+      target: { value: 'Parent unmount while pending' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Submit Correction Request/i }))
+    await waitFor(() => expect(timesheetApi.createCorrection).toHaveBeenCalledTimes(2))
+
+    const dayCallsBeforeUnmount = timesheetApi.getDayView.mock.calls.length
+    unmountParent()
+    resolveCreate({ id: 999, status: 'PENDING' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(timesheetApi.getDayView.mock.calls.length).toBe(dayCallsBeforeUnmount)
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    errorSpy.mockRestore()
+  })
+
+  it('F7: blocks submission on empty, equal, backwards, null combineDateAndTime, or nonexistent DST timestamps while preserving 00:00 midnight closure, +05:30 serialization, and CARRIED/REMOVED behavior', async () => {
+    timesheetApi.createCorrection.mockResolvedValue({ id: 501, status: 'PENDING' })
+
+    const baseProjects = [{ id: 1, name: 'Alpha Project', status: 'ACTIVE', members: [{ id: 101 }] }]
+    const baseSegments = [
+      {
+        id: 118,
+        session_id: 118,
+        category: 'PROJECT',
+        project_id: 1,
+        project_name: 'Alpha Project',
+        task_id: 501,
+        task_name: 'Build Login API',
+        start_at: '2026-11-26T09:30:00+05:30',
+        end_at: '2026-11-26T11:30:00+05:30',
+        duration_minutes: 120,
+      },
+      {
+        id: 119,
+        session_id: 119,
+        category: 'PROJECT',
+        project_id: 1,
+        project_name: 'Alpha Project',
+        task_id: 501,
+        task_name: 'Build Login API',
+        start_at: '2026-11-26T12:00:00+05:30',
+        end_at: '2026-11-26T13:00:00+05:30',
+        duration_minutes: 60,
+      },
+    ]
+
+    // 1. Empty start/end, equal start===end, end < start (non-00:00), then valid 00:00 midnight closure + CARRIED/REMOVED + +05:30
+    const { container, unmount } = render(
+      <TimesheetCorrectionModal
+        isOpen
+        date="2026-11-26"
+        currentSegments={baseSegments}
+        projects={baseProjects}
+        currentUser={mockEmployee}
+        companyTimezone="Asia/Kolkata"
+        onClose={vi.fn()}
+        onCorrectionSuccess={vi.fn()}
+      />
+    )
+
+    await waitFor(() => expect(projectsApi.getTasks).toHaveBeenCalled())
+    fireEvent.change(screen.getByLabelText(/Correction Reason/i), {
+      target: { value: 'Validate correction timestamps' },
+    })
+
+    // Wait for ADDED entry task auto-selection, then add one entry
+    fireEvent.click(screen.getByRole('button', { name: /Add Session/i }))
+    // Remove entry #2 (session 119) and keep entry #1 (session 118) CARRIED
+    const removeButtons = screen.getAllByTitle('Remove from correction')
+    fireEvent.click(removeButtons[1])
+
+    const dialog = screen.getByRole('dialog')
+    const timeInputs = () => dialog.querySelectorAll('input[type="time"]')
+    const addedStart = () => timeInputs()[timeInputs().length - 2]
+    const addedEnd = () => timeInputs()[timeInputs().length - 1]
+    const submitBtn = screen.getByRole('button', { name: /Submit Correction Request/i })
+
+    // 1a. Empty start_time -> blocked
+    fireEvent.change(addedStart(), { target: { value: '' } })
+    fireEvent.click(submitBtn)
+    expect(screen.getByText(/requires both start and end times/i)).toBeDefined()
+    expect(timesheetApi.createCorrection).not.toHaveBeenCalled()
+
+    // 1b. Equal start & end times -> blocked
+    fireEvent.change(addedStart(), { target: { value: '14:00' } })
+    fireEvent.change(addedEnd(), { target: { value: '14:00' } })
+    fireEvent.click(submitBtn)
+    expect(screen.getByText(/start and end times cannot be equal/i)).toBeDefined()
+    expect(timesheetApi.createCorrection).not.toHaveBeenCalled()
+
+    // 1c. End time earlier than start time (not 00:00) -> blocked
+    fireEvent.change(addedStart(), { target: { value: '15:00' } })
+    fireEvent.change(addedEnd(), { target: { value: '14:00' } })
+    fireEvent.click(submitBtn)
+    expect(screen.getByText(/must fall within 2026-11-26/i)).toBeDefined()
+    expect(timesheetApi.createCorrection).not.toHaveBeenCalled()
+
+    // 1d. Valid midnight closure (22:00 -> 00:00) + CARRIED + REMOVED sends +05:30 next-day end_at
+    fireEvent.change(addedStart(), { target: { value: '22:00' } })
+    fireEvent.change(addedEnd(), { target: { value: '00:00' } })
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => {
+      expect(timesheetApi.createCorrection).toHaveBeenCalledTimes(1)
+    })
+    expect(timesheetApi.createCorrection).toHaveBeenCalledWith({
+      date: '2026-11-26',
+      reason: 'Validate correction timestamps',
+      entries: [
+        { change_type: 'CARRIED', original_session_id: 118 },
+        { change_type: 'REMOVED', original_session_id: 119 },
+        expect.objectContaining({
+          change_type: 'ADDED',
+          start_at: '2026-11-26T22:00:00+05:30',
+          end_at: '2026-11-27T00:00:00+05:30',
+        }),
+      ],
+    })
+    expect(container).toBeDefined()
+    unmount()
+
+    // 2. combineDateAndTime returning null for invalid date / missing timezone -> never calls createCorrection
+    timesheetApi.createCorrection.mockClear()
+    const { unmount: unmountBadDate } = render(
+      <TimesheetCorrectionModal
+        isOpen
+        date="invalid-date"
+        currentSegments={[baseSegments[0]]}
+        projects={baseProjects}
+        currentUser={mockEmployee}
+        companyTimezone="Asia/Kolkata"
+        onClose={vi.fn()}
+        onCorrectionSuccess={vi.fn()}
+      />
+    )
+    fireEvent.change(screen.getByLabelText(/Correction Reason/i), {
+      target: { value: 'Invalid date test' },
+    })
+    const badDateTimeInputs = screen.getByRole('dialog').querySelectorAll('input[type="time"]')
+    fireEvent.change(badDateTimeInputs[0], { target: { value: '10:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Submit Correction Request/i }))
+    expect(screen.getByText(/invalid start\/end timestamps for timezone Asia\/Kolkata/i)).toBeDefined()
+    expect(timesheetApi.createCorrection).not.toHaveBeenCalled()
+    unmountBadDate()
+
+    const { unmount: unmountMissingTz } = render(
+      <TimesheetCorrectionModal
+        isOpen
+        date="2026-11-26"
+        currentSegments={[baseSegments[0]]}
+        projects={baseProjects}
+        currentUser={mockEmployee}
+        companyTimezone={null}
+        onClose={vi.fn()}
+        onCorrectionSuccess={vi.fn()}
+      />
+    )
+    fireEvent.change(screen.getByLabelText(/Correction Reason/i), {
+      target: { value: 'Missing timezone test' },
+    })
+    const missingTzTimeInputs = screen.getByRole('dialog').querySelectorAll('input[type="time"]')
+    fireEvent.change(missingTzTimeInputs[0], { target: { value: '10:00' } })
+    fireEvent.click(screen.getByRole('button', { name: /Submit Correction Request/i }))
+    expect(screen.getByText(/Company timezone configuration is unavailable or invalid/i)).toBeDefined()
+    expect(timesheetApi.createCorrection).not.toHaveBeenCalled()
+    unmountMissingTz()
+
+    // 3. Nonexistent DST spring-forward wall-clock time (2026-03-08 02:30 in America/New_York) -> blocked
+    render(
+      <TimesheetCorrectionModal
+        isOpen
+        date="2026-03-08"
+        currentSegments={[
+          {
+            ...baseSegments[0],
+            start_at: '2026-03-08T01:00:00-05:00',
+            end_at: '2026-03-08T01:30:00-05:00',
+            timezone_name: 'America/New_York',
+          },
+        ]}
+        projects={baseProjects}
+        currentUser={mockEmployee}
+        companyTimezone="America/New_York"
+        onClose={vi.fn()}
+        onCorrectionSuccess={vi.fn()}
+      />
+    )
+    fireEvent.change(screen.getByLabelText(/Correction Reason/i), {
+      target: { value: 'DST gap test' },
+    })
+    const dstInputs = screen.getByRole('dialog').querySelectorAll('input[type="time"]')
+    fireEvent.change(dstInputs[0], { target: { value: '02:30' } })
+    fireEvent.change(dstInputs[1], { target: { value: '03:30' } })
+    fireEvent.click(screen.getByRole('button', { name: /Submit Correction Request/i }))
+    expect(screen.getByText(/invalid start\/end timestamps for timezone America\/New_York/i)).toBeDefined()
+    expect(timesheetApi.createCorrection).not.toHaveBeenCalled()
   })
 })

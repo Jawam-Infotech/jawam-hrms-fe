@@ -8,6 +8,7 @@ import {
   approveCorrectionRequest,
   rejectCorrectionRequest,
 } from '../services/attendanceService.js'
+import { getAttendanceCorrectionErrorMessage } from '../utils/apiErrorMessage.js'
 
 async function getAllPaginatedCorrectionRequests(
   requestFn,
@@ -268,9 +269,10 @@ function useCorrectionRequests() {
         return response
       } catch (requestError) {
         setActionError(
-          requestError.response?.data?.detail ||
-            requestError.message ||
-            'Failed to approve correction request.'
+          getAttendanceCorrectionErrorMessage(
+            requestError,
+            'Failed to approve correction request.',
+          ),
         )
 
         throw requestError
@@ -303,9 +305,10 @@ function useCorrectionRequests() {
         return response
       } catch (requestError) {
         setActionError(
-          requestError.response?.data?.detail ||
-            requestError.message ||
-            'Failed to reject correction request.'
+          getAttendanceCorrectionErrorMessage(
+            requestError,
+            'Failed to reject correction request.',
+          ),
         )
 
         throw requestError

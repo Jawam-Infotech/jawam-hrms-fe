@@ -8,7 +8,7 @@ import {
 } from '../../services/attendanceService.js'
 import { getEmployees } from '../../services/employeeService.js'
 import { UserContext } from '../../context/UserContext.jsx'
-import { getApiErrorMessage } from '../../utils/apiErrorMessage.js'
+import { getAttendanceCorrectionErrorMessage } from '../../utils/apiErrorMessage.js'
 import DatePicker from '../ui/DatePicker.jsx'
 import getCorrectionDateLimits from './correctionDateLimits.js'
 
@@ -279,10 +279,10 @@ function CorrectionRequestModal({
     setSubmissionError(dateMessage)
   } else {
     setSubmissionError(
-      getApiErrorMessage(
+      getAttendanceCorrectionErrorMessage(
         error,
-        'Failed to submit correction request.'
-      )
+        'Failed to submit correction request.',
+      ),
     )
   }
 } finally {

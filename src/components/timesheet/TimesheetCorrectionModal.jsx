@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { AlertCircle, Plus, Trash2, X } from 'lucide-react'
 import { timesheetApi, projectsApi } from '../../services/api/index.js'
 import {
-  COMPANY_TIMEZONE,
   TIMESHEET_ERROR_MESSAGES,
   addDaysToIsoDate,
   calculateMinutesFromInstants,
@@ -14,6 +13,7 @@ import {
   getTimePartsInTimezone,
   getTimesheetErrorMessage,
   isTimesheetCategoryAllowedForRole,
+  isValidTimesheetTimezone,
   normalizeCategorySessionFields,
 } from '../../utils/timesheetUtils.js'
 
@@ -33,7 +33,7 @@ export default function TimesheetCorrectionModal({
   currentSegments = [],
   projects = [],
   currentUser = null,
-  companyTimezone = COMPANY_TIMEZONE,
+  companyTimezone = null,
   onClose,
   onCorrectionSuccess,
 }) {
@@ -277,6 +277,7 @@ export default function TimesheetCorrectionModal({
     }
 
     const resolvedIntervals = []
+    const validatedEntryTimestamps = new Map()
     let totalCorrectionMinutes = 0
 
     // Validate modified/added entries in effective company timezone, including 00:00 midnight closure, overlaps & 24h cap
@@ -352,6 +353,10 @@ export default function TimesheetCorrectionModal({
       }
 
       const endDate = item.end_time === '00:00' ? addDaysToIsoDate(date, 1) : date
+      if (!isValidTimesheetTimezone(companyTimezone)) {
+        setErrorMsg('Company timezone configuration is unavailable or invalid. Please refresh settings.')
+        return
+      }
       const startAt = combineDateAndTime(date, item.start_time, companyTimezone)
       const endAt = combineDateAndTime(endDate, item.end_time, companyTimezone)
       if (!startAt || !endAt || calculateMinutesFromInstants(startAt, endAt) <= 0) {
@@ -359,6 +364,7 @@ export default function TimesheetCorrectionModal({
         return
       }
 
+      validatedEntryTimestamps.set(i, { startAt, endAt })
       resolvedIntervals.push({ startAt, endAt, startDate: date, endDate })
       totalCorrectionMinutes += calculateMinutesFromInstants(startAt, endAt)
     }
@@ -384,11 +390,21 @@ export default function TimesheetCorrectionModal({
       return
     }
 
+    for (let i = 0; i < entries.length; i += 1) {
+      const item = entries[i]
+      if (item.change_type !== 'ADDED' && item.change_type !== 'CHANGED') continue
+      const validated = validatedEntryTimestamps.get(i)
+      if (!validated?.startAt || !validated?.endAt) {
+        setErrorMsg(`Entry #${i + 1} has invalid start/end timestamps for timezone ${companyTimezone}.`)
+        return
+      }
+    }
+
     isSubmittingRef.current = true
     setIsSubmitting(true)
 
     try {
-      const payloadEntries = entries.map((item) => {
+      const payloadEntries = entries.map((item, i) => {
         if (item.change_type === 'REMOVED') {
           return {
             change_type: 'REMOVED',
@@ -402,15 +418,18 @@ export default function TimesheetCorrectionModal({
           }
         }
         // ADDED or CHANGED
-        const entryEndDate = item.end_time === '00:00' ? addDaysToIsoDate(date, 1) : date
+        const validated = validatedEntryTimestamps.get(i)
+        if (!validated?.startAt || !validated?.endAt) {
+          throw new Error(`Entry #${i + 1} is missing validated timestamps.`)
+        }
         const normalizedFields = normalizeCategorySessionFields(item.category, item.project_id, item.task_id)
         const entryObj = {
           change_type: item.change_type,
           category: normalizedFields.category,
           project_id: normalizedFields.project_id,
           task_id: normalizedFields.task_id,
-          start_at: combineDateAndTime(date, item.start_time, companyTimezone),
-          end_at: combineDateAndTime(entryEndDate, item.end_time, companyTimezone),
+          start_at: validated.startAt,
+          end_at: validated.endAt,
           description: item.description || '',
         }
         if (item.change_type === 'CHANGED' && item.original_session_id) {
@@ -434,10 +453,13 @@ export default function TimesheetCorrectionModal({
       }
       onClose()
     } catch (err) {
+      if (!isMountedRef.current) return
       setErrorMsg(getTimesheetErrorMessage(err, 'Failed to submit correction request'))
     } finally {
       isSubmittingRef.current = false
-      setIsSubmitting(false)
+      if (isMountedRef.current) {
+        setIsSubmitting(false)
+      }
     }
   }
 
